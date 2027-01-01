@@ -766,7 +766,7 @@ struct PartyMediaSearchView: View {
                     } else if results.isEmpty {
                         ContentUnavailableView(hasSearched ? "لا توجد نتائج" : "اختر عملًا للغرفة",
                                                systemImage: hasSearched ? "magnifyingglass" : "film",
-                                               description: Text(hasSearched ? "جرّب عبارة بحث أخرى." : "ابحث في كتالوج TMDB ثم اختر نتيجة.").kovzaFont(13))
+                                               description: Text(hasSearched ? "جرّب عبارة بحث أخرى." : "ابحث في كتالوج TMDB ثم اختر نتيجة."))
                     } else {
                         ScrollView {
                             LazyVStack(spacing: 10) {
