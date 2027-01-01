@@ -4,6 +4,8 @@ struct AddonsView: View {
     @EnvironmentObject private var addons: AddonsStore
     @EnvironmentObject private var addonClient: AddonClient
     @State private var manifestURL = ""
+    @State private var checkResults: [String: String] = [:]
+    @State private var checking: Set<String> = []
 
     var body: some View {
         NavigationStack {
@@ -81,6 +83,20 @@ struct AddonsView: View {
                                         }
                                     }
                                     Button {
+                                        checking.insert(addon.id)
+                                        Task {
+                                            checkResults[addon.id] = await addonClient.check(addon)
+                                            checking.remove(addon.id)
+                                        }
+                                    } label: {
+                                        Label(checking.contains(addon.id) ? "يفحص…" : "فحص",
+                                              systemImage: "checkmark.shield")
+                                            .kovzaFont(14)
+                                            .padding(.horizontal, 14).padding(.vertical, 9)
+                                            .background(Color.kovzaObsidian, in: Capsule())
+                                            .foregroundStyle(Color.kovzaSilver)
+                                    }
+                                    Button {
                                         Task { await addonClient.update(addon) }
                                     } label: {
                                         Label("تحديث", systemImage: "arrow.triangle.2.circlepath")
@@ -106,6 +122,11 @@ struct AddonsView: View {
                                         Image(systemName: "trash").foregroundStyle(Color.kovzaGold)
                                     }
                                 }
+                            }
+                            if let result = checkResults[addon.id] {
+                                Text(result).kovzaFont(13)
+                                    .foregroundStyle(result.hasPrefix("سليمة") ? Color.kovzaGold : Color.kovzaAmber)
+                            }
                             }
                             .padding(16)
                             .background(Color.kovzaPlaster, in: RoundedRectangle(cornerRadius: 16))

@@ -184,6 +184,37 @@ final class AddonClient: ObservableObject {
         return URL(string: "\(base)/configure")
     }
 
+    /// فحص صحة إضافة: الوصول للـ manifest، مورد stream، وطلب تجريبي فعلي.
+    func check(_ addon: InstalledAddon) async -> String {
+        let start = Date()
+        guard let url = URL(string: addon.manifestURL),
+              let (data, response) = try? await URLSession.shared.data(from: url),
+              let http = response as? HTTPURLResponse, http.statusCode == 200,
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              json["id"] as? String != nil
+        else { return "غير سليمة: تعذر الوصول إلى manifest" }
+        let rawResources = json["resources"] as? [Any] ?? []
+        let resources = rawResources.compactMap { entry -> String? in
+            if let name = entry as? String { return name }
+            if let object = entry as? [String: Any] { return object["name"] as? String }
+            return nil
+        }
+        guard resources.contains("stream") else {
+            return "سليمة لكن بلا مصادر: لا توفر مورد stream"
+        }
+        let base = addon.manifestURL.replacingOccurrences(of: "/manifest.json", with: "")
+        guard let testURL = URL(string: "\(base)/stream/movie/tt0137523.json"),
+              let (testData, testResponse) = try? await URLSession.shared.data(from: testURL),
+              let testHTTP = testResponse as? HTTPURLResponse, testHTTP.statusCode == 200,
+              let testJSON = try? JSONSerialization.jsonObject(with: testData) as? [String: Any],
+              let streams = testJSON["streams"] as? [[String: Any]]
+        else { return "غير سليمة: طلب المصادر التجريبي فشل" }
+        let playable = streams.filter { ($0["url"] as? String)?.hasPrefix("https://") == true }.count
+        let ms = Int(Date().timeIntervalSince(start) * 1000)
+        if streams.isEmpty { return "سليمة · ردت بلا مصادر للتجربة · \(ms)ms" }
+        return "سليمة · \(streams.count) مصدرًا للتجربة، \(playable) قابل للتشغيل · \(ms)ms"
+    }
+
     private func persist() {
         if let data = try? JSONEncoder().encode(installed) {
             defaults.set(data, forKey: key)
