@@ -18,6 +18,8 @@ struct InstalledAddon: Identifiable, Codable, Hashable {
 final class AddonClient: ObservableObject {
     @Published private(set) var installed: [InstalledAddon] = []
     @Published var errorMessage: String?
+    /// تقرير آخر جلب مصادر لكل إضافة، يظهر في صفحة العمل حتى لا يبدو الفراغ غامضًا.
+    @Published var lastFetchReport: [String] = []
 
     private let key = "kovza.installedAddons.v1"
     private let defaults = UserDefaults.standard
@@ -86,16 +88,34 @@ final class AddonClient: ObservableObject {
 
     /// جلب مصادر تشغيل عمل من الإضافات المثبتة: /stream/{type}/{imdbId}.json
     func streams(for item: MediaItem, episode: Episode? = nil) async -> [StreamSource] {
-        guard let baseImdbId = await imdbId(for: item) else { return [] }
+        lastFetchReport = []
+        guard let baseImdbId = await imdbId(for: item) else {
+            lastFetchReport = ["لا معرّف IMDb لهذا العمل بعد، فلا تستطيع الإضافات البحث عنه. يحدث غالبًا مع الأعمال غير الصادرة."]
+            return []
+        }
         let imdbId = episode.map { "\(baseImdbId):\($0.season):\($0.number)" } ?? baseImdbId
         var results: [StreamSource] = []
         for addon in installed where addon.enabled {
             let base = addon.manifestURL.replacingOccurrences(of: "/manifest.json", with: "")
             let type = item.kind == "مسلسل" ? "series" : "movie"
             guard let url = URL(string: "\(base)/stream/\(type)/\(imdbId).json") else { continue }
-            guard let (data, _) = try? await URLSession.shared.data(from: url),
+            let fetched = try? await URLSession.shared.data(from: url)
+            guard let (data, _) = fetched,
                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let streams = json["streams"] as? [[String: Any]] else { continue }
+                  let streams = json["streams"] as? [[String: Any]] else {
+                lastFetchReport.append("\(addon.name): لم تستجب.")
+                continue
+            }
+            let playableCount = streams.filter {
+                ($0["url"] as? String)?.hasPrefix("https://") == true
+            }.count
+            if streams.isEmpty {
+                lastFetchReport.append("\(addon.name): لا مصادر لهذا العمل.")
+            } else if playableCount == 0 {
+                lastFetchReport.append("\(addon.name): رجعت \(streams.count) مصدرًا كلها تورنت، والمشغّل لا يشغّل التورنت.")
+            } else {
+                lastFetchReport.append("\(addon.name): \(playableCount) مصدرًا قابلًا للتشغيل من \(streams.count).")
+            }
             for stream in streams {
                 guard let urlString = stream["url"] as? String,
                       let streamURL = URL(string: urlString),

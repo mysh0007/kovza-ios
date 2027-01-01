@@ -76,7 +76,7 @@ struct AddonsView: View {
                                     if let configure = addonClient.configureURL(for: addon) {
                                         Link(destination: configure) {
                                             Label("إعداد", systemImage: "slider.horizontal.3")
-                                                .kovzaFont(14)
+                                                .kovzaFont(14).lineLimit(1).fixedSize()
                                                 .padding(.horizontal, 14).padding(.vertical, 9)
                                                 .background(Color.kovzaObsidian, in: Capsule())
                                                 .foregroundStyle(Color.kovzaSilver)
@@ -91,7 +91,7 @@ struct AddonsView: View {
                                     } label: {
                                         Label(checking.contains(addon.id) ? "يفحص…" : "فحص",
                                               systemImage: "checkmark.shield")
-                                            .kovzaFont(14)
+                                            .kovzaFont(14).lineLimit(1).fixedSize()
                                             .padding(.horizontal, 14).padding(.vertical, 9)
                                             .background(Color.kovzaObsidian, in: Capsule())
                                             .foregroundStyle(Color.kovzaSilver)
@@ -100,7 +100,7 @@ struct AddonsView: View {
                                         Task { await addonClient.update(addon) }
                                     } label: {
                                         Label("تحديث", systemImage: "arrow.triangle.2.circlepath")
-                                            .kovzaFont(14)
+                                            .kovzaFont(14).lineLimit(1).fixedSize()
                                             .padding(.horizontal, 14).padding(.vertical, 9)
                                             .background(Color.kovzaObsidian, in: Capsule())
                                             .foregroundStyle(Color.kovzaSilver)
