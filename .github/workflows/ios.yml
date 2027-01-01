@@ -1,0 +1,75 @@
+name: Kovza iOS
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      upload_testflight:
+        description: "رفع على TestFlight"
+        type: boolean
+        default: false
+
+jobs:
+  build:
+    name: بناء وفحص على Mac سحابي
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: إصدار Xcode
+        run: xcodebuild -version
+      - name: بناء للمحاكي دون توقيع
+        run: |
+          xcodebuild build \
+            -project Kovza.xcodeproj \
+            -scheme Kovza \
+            -destination 'generic/platform=iOS Simulator' \
+            CODE_SIGNING_ALLOWED=NO
+
+  testflight:
+    name: أرشفة ورفع TestFlight
+    if: github.event_name == 'workflow_dispatch' && inputs.upload_testflight
+    runs-on: macos-latest
+    timeout-minutes: 60
+    env:
+      ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+      ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+      ASC_KEY_BASE64: ${{ secrets.ASC_KEY_BASE64 }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: تجهيز مفتاح App Store Connect
+        run: |
+          mkdir -p ~/.appstoreconnect/private_keys
+          echo "$ASC_KEY_BASE64" | base64 --decode > ~/.appstoreconnect/private_keys/AuthKey_${ASC_KEY_ID}.p8
+      - name: أرشفة موقعة
+        run: |
+          xcodebuild archive \
+            -project Kovza.xcodeproj \
+            -scheme Kovza \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath build/Kovza.xcarchive \
+            DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath ~/.appstoreconnect/private_keys/AuthKey_${ASC_KEY_ID}.p8 \
+            -authenticationKeyID "$ASC_KEY_ID" \
+            -authenticationKeyIssuerID "$ASC_ISSUER_ID"
+      - name: تصدير IPA
+        run: |
+          xcodebuild -exportArchive \
+            -archivePath build/Kovza.xcarchive \
+            -exportPath build/export \
+            -exportOptionsPlist ExportOptions.plist \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath ~/.appstoreconnect/private_keys/AuthKey_${ASC_KEY_ID}.p8 \
+            -authenticationKeyID "$ASC_KEY_ID" \
+            -authenticationKeyIssuerID "$ASC_ISSUER_ID"
+      - name: رفع على TestFlight
+        run: |
+          xcrun altool --upload-app \
+            -f build/export/Kovza.ipa \
+            -t ios \
+            --apiKey "$ASC_KEY_ID" \
+            --apiIssuer "$ASC_ISSUER_ID"

@@ -1,0 +1,191 @@
+import SwiftUI
+
+struct DetailView: View {
+    let item: MediaItem
+    @EnvironmentObject private var library: LibraryStore
+    @EnvironmentObject private var addonClient: AddonClient
+    @EnvironmentObject private var downloads: DownloadManager
+    @Environment(\.dismiss) private var dismiss
+    @State private var showPlayer = false
+    @State private var selectedEpisode: Episode?
+    @State private var sources: [StreamSource] = []
+    @State private var loadingSources = false
+
+    private var episodes: [Episode] { SampleData.episodes(for: item) }
+
+    var body: some View {
+        ScrollView(showsIndicators: false) {
+            VStack(alignment: .leading, spacing: 20) {
+                ZStack(alignment: .topLeading) {
+                    RoundedRectangle(cornerRadius: 24, style: .continuous)
+                        .fill(item.posterGradient)
+                        .frame(height: 360)
+                        .overlay {
+                            RadialGradient(colors: [Color.kovzaAmber.opacity(0.30), .clear],
+                                           center: .center, startRadius: 10, endRadius: 240)
+                        }
+                        .overlay(alignment: .center) {
+                            KovzaEmblem().frame(width: 84, height: 96)
+                        }
+                    Button { dismiss() } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 15, weight: .semibold))
+                            .padding(11)
+                            .background(Color.kovzaObsidian.opacity(0.55), in: Circle())
+                            .foregroundStyle(Color.kovzaSilver)
+                    }
+                    .padding(16)
+                }
+
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(item.title).kovzaFont(34)
+                    Text("\(item.kind) · \(item.year) · \(item.duration)")
+                        .kovzaFont(15).foregroundStyle(Color.kovzaSlate)
+                    HStack(spacing: 8) {
+                        chip(item.quality)
+                        ForEach(item.genres, id: \.self) { chip($0) }
+                        chip(String(format: "★ %.1f", item.rating))
+                    }
+                    Text(item.synopsis).kovzaFont(17)
+                        .foregroundStyle(Color.kovzaSilver.opacity(0.88))
+                        .lineSpacing(6)
+                }
+
+                HStack(spacing: 12) {
+                    Button { showPlayer = true } label: {
+                        Label(resumeLabel, systemImage: "play.fill")
+                            .kovzaFont(18)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 16)
+                            .background(Color.kovzaAmber, in: Capsule())
+                            .foregroundStyle(Color.kovzaObsidian)
+                    }
+                    Button { library.toggle(item) } label: {
+                        Image(systemName: library.watchlist.contains(item.id) ? "bookmark.fill" : "bookmark")
+                            .font(.system(size: 19)).padding(17)
+                            .background(Color.kovzaPlaster, in: Circle())
+                            .foregroundStyle(Color.kovzaSilver)
+                    }
+                    Button {
+                        library.markWatched(item, watched: !library.isWatched(item))
+                    } label: {
+                        Image(systemName: library.isWatched(item) ? "checkmark.circle.fill" : "checkmark.circle")
+                            .font(.system(size: 19)).padding(17)
+                            .background(Color.kovzaPlaster, in: Circle())
+                            .foregroundStyle(library.isWatched(item) ? Color.kovzaAmber : Color.kovzaSilver)
+                    }
+                }
+
+                if let entry = library.progress(for: item), entry.percent > 0.01 {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("أكمل من حيث توقفت · تبقّى \(Int(entry.remainingSeconds / 60)) دقيقة")
+                            .kovzaFont(15)
+                        GeometryReader { geo in
+                            ZStack(alignment: .leading) {
+                                Capsule().fill(Color.white.opacity(0.14))
+                                Capsule().fill(Color.kovzaAmber).frame(width: geo.size.width * entry.percent)
+                            }
+                        }.frame(height: 5)
+                    }
+                }
+
+                if !episodes.isEmpty {
+                    SectionTitle(title: "الحلقات")
+                    ForEach(episodes) { episode in
+                        Button {
+                            selectedEpisode = episode
+                            showPlayer = true
+                        } label: {
+                            HStack(spacing: 14) {
+                                Text("\(episode.number)")
+                                    .font(.kovzaTime(17))
+                                    .foregroundStyle(Color.kovzaAmber)
+                                    .frame(width: 34)
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(episode.title).kovzaFont(17)
+                                    Text("\(episode.durationMinutes) دقيقة · \(episode.airDate)")
+                                        .kovzaFont(13).foregroundStyle(Color.kovzaSlate)
+                                    if let entry = library.progress(for: item, episodeId: episode.id),
+                                       entry.percent > 0.01 {
+                                        ProgressView(value: entry.percent).tint(Color.kovzaAmber)
+                                    }
+                                }
+                                Spacer()
+                                Image(systemName: library.isWatched(item, episodeId: episode.id)
+                                      ? "checkmark.circle.fill" : "play.circle")
+                                    .foregroundStyle(Color.kovzaGold)
+                            }
+                            .padding(16)
+                            .background(Color.kovzaPlaster, in: RoundedRectangle(cornerRadius: 16))
+                            .foregroundStyle(Color.kovzaSilver)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+
+                SectionTitle(title: "مصادر التشغيل")
+                if loadingSources {
+                    ProgressView().tint(Color.kovzaAmber)
+                } else if sources.isEmpty {
+                    Text("لا مصادر بعد. ثبّت إضافة رسمية أو مصدرًا مرخّصًا من تبويب الإضافات.")
+                        .kovzaFont(15).foregroundStyle(Color.kovzaSlate)
+                        .padding(18)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.kovzaPlaster, in: RoundedRectangle(cornerRadius: 16))
+                } else {
+                    ForEach(sources) { source in
+                        HStack(spacing: 14) {
+                            Image(systemName: "play.rectangle").foregroundStyle(Color.kovzaAmber)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("\(source.name) · \(source.quality)" + (source.id == sources.first?.id ? " · الأفضل" : "")).kovzaFont(16)
+                                if !source.detail.isEmpty {
+                                    Text(source.detail).kovzaFont(13)
+                                        .foregroundStyle(Color.kovzaSlate).lineLimit(1)
+                                }
+                            }
+                            Spacer()
+                            if let record = downloads.record(for: item.id), record.state == "done" {
+                                Text("منزّل").kovzaFont(13).foregroundStyle(Color.kovzaGold)
+                            } else if source.downloadable {
+                                Button {
+                                    downloads.start(item: item, source: source)
+                                } label: {
+                                    Image(systemName: "arrow.down.circle")
+                                        .font(.system(size: 22))
+                                        .foregroundStyle(Color.kovzaAmber)
+                                }
+                            }
+                        }
+                        .padding(16)
+                        .background(Color.kovzaPlaster, in: RoundedRectangle(cornerRadius: 16))
+                    }
+                }
+            }
+            .padding(20)
+        }
+        .kovzaScreen()
+        .task {
+            loadingSources = true
+            sources = await addonClient.streams(for: item)
+            loadingSources = false
+        }
+        .fullScreenCover(isPresented: $showPlayer) {
+            PlayerView(item: item, episode: selectedEpisode,
+                       sourceURL: sources.first?.url)
+        }
+    }
+
+    private var resumeLabel: String {
+        if let entry = library.progress(for: item), entry.percent > 0.01, !entry.completed {
+            return "إكمال المشاهدة"
+        }
+        return "تشغيل"
+    }
+
+    private func chip(_ text: String) -> some View {
+        Text(text).kovzaFont(13)
+            .padding(.horizontal, 12).padding(.vertical, 6)
+            .background(Color.kovzaPlaster, in: Capsule())
+            .foregroundStyle(Color.kovzaGold)
+    }
+}
