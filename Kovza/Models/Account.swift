@@ -46,17 +46,26 @@ struct StreamSource: Identifiable, Hashable {
     let quality: String     // 4K / 1080p / HDR
     let detail: String
     let url: URL?
+    var language: String? = nil
+    var codec: String? = nil
+    var audio: String? = nil
+    var fileSize: String? = nil
+    var bingeGroup: String? = nil
+    var notWebReady = false
+    var proxyHeaders: [String: String] = [:]
     var downloadable: Bool {
         guard let url else { return false }
-        // HLS (m3u8) لا يُنزَّل كملف واحد؛ التنزيل للملفات المباشرة فقط.
-        return !url.path.lowercased().hasSuffix(".m3u8")
+        // لا تُنزّل قوائم HLS/DASH أو مقاطع النقل كأنها ملف واحد.
+        let extensionName = url.pathExtension.lowercased()
+        return url.scheme?.lowercased() == "https" &&
+            !["m3u8", "m3u", "mpd", "ism", "ts", "m4s"].contains(extensionName)
     }
 }
 
 extension StreamSource {
     /// ترتيب ذكي للمصادر: الجودة وHDR أولًا، ونسخ CAM مستبعدة.
     var rankScore: Int {
-        let text = (quality + " " + detail).lowercased()
+        let text = (quality + " " + detail + " " + (codec ?? "") + " " + (audio ?? "")).lowercased()
         if text.contains("cam") || text.contains("ts") { return -100 }
         var score = 0
         if text.contains("2160") || text.contains("4k") { score += 40 }
@@ -72,6 +81,7 @@ struct SubtitleTrack: Identifiable, Hashable {
     let id: String
     let language: String
     let url: URL
+    var source: String? = nil
 }
 
 struct SubtitleCue: Identifiable, Hashable {
@@ -91,7 +101,9 @@ enum SubtitleParser {
                   let timeLine = lines.first(where: { $0.contains("-->") }) else { continue }
             let parts = timeLine.components(separatedBy: "-->")
             guard parts.count == 2,
-                  let start = seconds(parts[0]), let end = seconds(parts[1]) else { continue }
+                  let start = seconds(parts[0]),
+                  let endStamp = parts[1].split(whereSeparator: \.isWhitespace).first,
+                  let end = seconds(String(endStamp)) else { continue }
             let textLines = lines.drop(while: { !$0.contains("-->") }).dropFirst()
             let text = textLines.joined(separator: "\n")
                 .replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
@@ -104,8 +116,9 @@ enum SubtitleParser {
         let clean = stamp.trimmingCharacters(in: .whitespaces)
             .replacingOccurrences(of: ",", with: ".")
         let parts = clean.split(separator: ":").compactMap { Double($0) }
-        guard parts.count == 3 else { return nil }
-        return parts[0] * 3600 + parts[1] * 60 + parts[2]
+        if parts.count == 3 { return parts[0] * 3600 + parts[1] * 60 + parts[2] }
+        if parts.count == 2 { return parts[0] * 60 + parts[1] }
+        return nil
     }
 }
 

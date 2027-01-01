@@ -16,6 +16,8 @@ struct MediaItem: Identifiable, Hashable, Codable {
     var streamURL: URL? = nil
     var posterURL: String? = nil
     var backdropURL: String? = nil
+    var ageRating: String? = nil
+    var ratingSource: String? = nil
 
     var posterGradient: LinearGradient {
         LinearGradient(colors: [Color(hex: posterHexA), Color(hex: posterHexB)],
@@ -95,6 +97,9 @@ final class LibraryStore: ObservableObject {
     @Published private(set) var watched: Set<String> = []
     /// نسخ بيانات الأعمال المحفوظة، حتى تظهر في مكتبتي ولو لم تكن في الكتالوج الحالي.
     @Published private(set) var savedItems: [String: MediaItem] = [:]
+    @Published private(set) var syncStatusText = "لم تتم المزامنة بعد"
+    @Published private(set) var lastSyncAt: Date?
+    @Published private(set) var isSyncing = false
 
     private let defaults = UserDefaults.standard
     private let watchlistKey = "kovza.watchlist"
@@ -111,6 +116,10 @@ final class LibraryStore: ObservableObject {
         if let data = defaults.data(forKey: progressKey),
            let decoded = try? JSONDecoder().decode([String: WatchProgress].self, from: data) {
             progress = decoded
+        }
+        lastSyncAt = defaults.object(forKey: "kovza.lastLibrarySyncAt") as? Date
+        if let lastSyncAt {
+            syncStatusText = "آخر مزامنة: \(Self.shortDate(lastSyncAt))"
         }
     }
 
@@ -129,59 +138,132 @@ final class LibraryStore: ObservableObject {
         Task { await syncToServer() }
     }
 
-    /// مزامنة المكتبة والتقدم مع الخادم للبروفايل النشط.
-    func syncToServer() async {
+    /// مزامنة المكتبة والتقدم مع الخادم للبروفايل النشط، مع التحقق من رموز HTTP.
+    @discardableResult
+    func syncToServer() async -> Bool {
+        guard !isSyncing else { return false }
         guard let token = Keychain.read("kovza.token"),
               let profileId = defaults.string(forKey: "kovza.activeProfileId"),
-              let base = URL(string: defaults.string(forKey: "kovza.backendURL") ?? "https://kovza.dayyifna.live/api")
-        else { return }
-        func put(_ path: String, _ body: [String: Any]) async {
-            var request = URLRequest(url: base.appendingPathComponent(path))
-            request.httpMethod = "PUT"
-            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-            request.httpBody = try? JSONSerialization.data(withJSONObject: body)
-            _ = try? await URLSession.shared.data(for: request)
+              let base = backendBaseURL() else {
+            syncStatusText = "سجّل الدخول واختر بروفايلًا للمزامنة"
+            return false
         }
-        await put("/library", ["profileId": profileId, "items": Array(watchlist)])
-        await put("/progress", ["profileId": profileId, "progress": progress.values.map {
-            ["itemId": $0.itemId, "episodeId": $0.episodeId as Any,
-             "positionSeconds": $0.positionSeconds, "durationSeconds": $0.durationSeconds,
-             "completed": $0.completed]
-        }])
+        isSyncing = true
+        syncStatusText = "جارٍ مزامنة المكتبة والتقدم…"
+        defer { isSyncing = false }
+
+        let progressRows: [[String: Any]] = progress.values.map { entry in
+            ["itemId": entry.itemId,
+             "episodeId": entry.episodeId as Any? ?? NSNull(),
+             "positionSeconds": entry.positionSeconds,
+             "durationSeconds": entry.durationSeconds,
+             "completed": entry.completed,
+             "updatedAt": ISO8601DateFormatter().string(from: entry.updatedAt)]
+        }
+        let libraryOK = await put("library", body: ["profileId": profileId, "items": Array(watchlist)], token: token, base: base)
+        let progressOK = await put("progress", body: ["profileId": profileId, "progress": progressRows], token: token, base: base)
+        guard libraryOK && progressOK else {
+            syncStatusText = "فشلت المزامنة؛ تحقق من اتصال الخادم ثم أعد المحاولة"
+            return false
+        }
+        let now = Date()
+        lastSyncAt = now
+        defaults.set(now, forKey: "kovza.lastLibrarySyncAt")
+        syncStatusText = "آخر مزامنة: \(Self.shortDate(now))"
+        return true
     }
 
-    /// جلب المكتبة والتقدم من الخادم ودمجهما محليًا.
+    /// جلب المكتبة والتقدم ثم دمجهما محليًا قبل رفع النسخة الموحدة.
     func pullFromServer() async {
+        guard !isSyncing else { return }
         guard let token = Keychain.read("kovza.token"),
               let profileId = defaults.string(forKey: "kovza.activeProfileId"),
-              let base = URL(string: defaults.string(forKey: "kovza.backendURL") ?? "https://kovza.dayyifna.live/api")
-        else { return }
-        func get(_ path: String) async -> [String: Any]? {
-            var request = URLRequest(url: URL(string: "\(base.absoluteString)\(path)?profileId=\(profileId)")!)
-            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-            guard let (data, _) = try? await URLSession.shared.data(for: request) else { return nil }
-            return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+              let base = backendBaseURL() else {
+            syncStatusText = "سجّل الدخول واختر بروفايلًا للمزامنة"
+            return
         }
-        if let library = await get("/library"), let items = library["items"] as? [String] {
-            watchlist.formUnion(items)
-            defaults.set(Array(watchlist), forKey: watchlistKey)
+        isSyncing = true
+        syncStatusText = "جارٍ جلب المكتبة من أجهزتك…"
+        defer { isSyncing = false }
+
+        guard let library = await get("library", profileId: profileId, token: token, base: base),
+              let remoteIDs = library["items"] as? [String],
+              let remoteProgress = await get("progress", profileId: profileId, token: token, base: base),
+              let records = remoteProgress["progress"] as? [[String: Any]] else {
+            syncStatusText = "تعذر جلب بيانات الخادم؛ بقيت بيانات هذا الجهاز محفوظة"
+            return
         }
-        if let remote = await get("/progress"), let records = remote["progress"] as? [[String: Any]] {
-            for record in records {
-                guard let itemId = record["itemId"] as? String else { continue }
-                var entry = WatchProgress(
-                    itemId: itemId,
-                    episodeId: record["episodeId"] as? String,
-                    positionSeconds: (record["positionSeconds"] as? NSNumber)?.doubleValue ?? 0,
-                    durationSeconds: (record["durationSeconds"] as? NSNumber)?.doubleValue ?? 0,
-                    updatedAt: Date())
-                entry.completed = (record["completed"] as? Bool) ?? (entry.percent >= 0.95)
-                if let local = progress[entry.key], local.updatedAt > entry.updatedAt { continue }
-                progress[entry.key] = entry
+
+        watchlist.formUnion(remoteIDs)
+        defaults.set(Array(watchlist), forKey: watchlistKey)
+        for record in records {
+            guard let itemId = record["itemId"] as? String else { continue }
+            let updatedAt: Date
+            if let value = record["updatedAt"] as? String,
+               let date = ISO8601DateFormatter().date(from: value) {
+                updatedAt = date
+            } else {
+                updatedAt = .distantPast
             }
-            persistProgress()
+            var entry = WatchProgress(
+                itemId: itemId,
+                episodeId: record["episodeId"] as? String,
+                positionSeconds: (record["positionSeconds"] as? NSNumber)?.doubleValue ?? 0,
+                durationSeconds: (record["durationSeconds"] as? NSNumber)?.doubleValue ?? 0,
+                updatedAt: updatedAt)
+            entry.completed = (record["completed"] as? Bool) ?? (entry.percent >= 0.95)
+            if let local = progress[entry.key], local.updatedAt > entry.updatedAt { continue }
+            progress[entry.key] = entry
         }
+        persistProgress()
+        isSyncing = false
+        _ = await syncToServer()
+    }
+
+    private func backendBaseURL() -> URL? {
+        let value = defaults.string(forKey: "kovza.backendURL") ?? "https://kovza.dayyifna.live/api"
+        guard let url = URL(string: value), let scheme = url.scheme?.lowercased(),
+              scheme == "https" || (scheme == "http" && ["localhost", "127.0.0.1"].contains(url.host?.lowercased() ?? "")),
+              url.host != nil else { return nil }
+        return url
+    }
+
+    private func requestURL(_ path: String, base: URL) -> URL? {
+        let root = base.absoluteString.hasSuffix("/") ? base.absoluteString : base.absoluteString + "/"
+        return URL(string: root + path)
+    }
+
+    private func put(_ path: String, body: [String: Any], token: String, base: URL) async -> Bool {
+        guard let url = requestURL(path, base: base) else { return false }
+        var request = URLRequest(url: url)
+        request.httpMethod = "PUT"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        guard let data = try? JSONSerialization.data(withJSONObject: body) else { return false }
+        request.httpBody = data
+        guard let (_, response) = try? await URLSession.shared.data(for: request),
+              let status = (response as? HTTPURLResponse)?.statusCode else { return false }
+        return (200...299).contains(status)
+    }
+
+    private func get(_ path: String, profileId: String, token: String, base: URL) async -> [String: Any]? {
+        guard let url = requestURL(path, base: base),
+              var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
+        components.queryItems = [URLQueryItem(name: "profileId", value: profileId)]
+        guard let requestURL = components.url else { return nil }
+        var request = URLRequest(url: requestURL)
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              (response as? HTTPURLResponse).map({ (200...299).contains($0.statusCode) }) == true else { return nil }
+        return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+    }
+
+    private static func shortDate(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "ar")
+        formatter.dateStyle = .short
+        formatter.timeStyle = .short
+        return formatter.string(from: date)
     }
 
     func progress(for item: MediaItem, episodeId: String? = nil) -> WatchProgress? {
@@ -225,9 +307,12 @@ final class LibraryStore: ObservableObject {
 
     func clearAll() {
         watchlist = []; progress = [:]; watched = []
+        savedItems = [:]
         defaults.removeObject(forKey: watchlistKey)
         defaults.removeObject(forKey: progressKey)
         defaults.removeObject(forKey: watchedKey)
+        defaults.removeObject(forKey: "kovza.savedItems")
+        Task { _ = await syncToServer() }
     }
 
     private func persistProgress() {

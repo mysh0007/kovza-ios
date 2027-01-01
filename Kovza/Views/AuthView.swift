@@ -45,13 +45,17 @@ struct AuthView: View {
                             auth.login(email: email, password: password)
                         }
                     } label: {
-                        Text(isRegister ? "إنشاء الحساب" : "تسجيل الدخول")
-                            .kovzaFont(18)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 16)
-                            .background(Color.kovzaAmber, in: Capsule())
-                            .foregroundStyle(Color.kovzaObsidian)
+                        HStack(spacing: 10) {
+                            if auth.isLoading { ProgressView().tint(Color.kovzaObsidian) }
+                            Text(auth.isLoading ? "جارٍ الاتصال بالخادم…" : (isRegister ? "إنشاء الحساب" : "تسجيل الدخول"))
+                                .kovzaFont(18)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 16)
+                        .background(Color.kovzaAmber.opacity(auth.isLoading ? 0.7 : 1), in: Capsule())
+                        .foregroundStyle(Color.kovzaObsidian)
                     }
+                    .disabled(auth.isLoading)
 
                     Button(isRegister ? "عندك حساب؟ سجّل دخولك" : "جديد هنا؟ أنشئ حسابك") {
                         isRegister.toggle()
@@ -59,6 +63,7 @@ struct AuthView: View {
                     }
                     .kovzaFont(15)
                     .foregroundStyle(Color.kovzaSilver)
+                    .disabled(auth.isLoading)
                 }
                 .padding(.horizontal, 6)
                 Spacer(minLength: 40)

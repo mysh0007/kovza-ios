@@ -11,8 +11,22 @@ on:
         default: false
 
 jobs:
+  backend-tests:
+    name: اختبارات الباك-إند
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: فحص وتشغيل الاختبارات
+        run: |
+          node --check backend/server.js
+          node backend/test.mjs
+
   build:
     name: بناء وفحص على Mac سحابي
+    needs: backend-tests
     runs-on: macos-latest
     timeout-minutes: 40
     steps:
@@ -33,6 +47,7 @@ jobs:
 
   testflight:
     name: أرشفة ورفع TestFlight
+    needs: build
     if: github.event_name == 'workflow_dispatch' && inputs.upload_testflight
     runs-on: macos-latest
     timeout-minutes: 60

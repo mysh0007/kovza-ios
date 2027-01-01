@@ -20,6 +20,8 @@ struct RootView: View {
                         .tabItem { Label("اكتشف", systemImage: "safari") }
                     LibraryView()
                         .tabItem { Label("مكتبتي", systemImage: "bookmark") }
+                    PartyRoomsView()
+                        .tabItem { Label("الغرف", systemImage: "person.3") }
                     DownloadsView()
                         .tabItem { Label("التنزيلات", systemImage: "arrow.down.circle") }
                     AddonsView()

@@ -69,6 +69,10 @@ try {
   check('register returns 201', reg.status === 201, `got ${reg.status}`);
   check('register returns token', typeof reg.json?.token === 'string' && reg.json.token.length > 10);
   check('register creates default profile', !!reg.json?.profile?.id);
+  check('register profiles contains the matching default profile',
+    Array.isArray(reg.json?.profiles) && reg.json.profiles.length === 1 &&
+    reg.json.profiles[0].id === reg.json.profile.id &&
+    JSON.stringify(reg.json.profiles[0]) === JSON.stringify(reg.json.profile));
   const token = reg.json.token;
   const userId = reg.json.user.id;
   const defaultProfileId = reg.json.profile.id;
@@ -106,12 +110,87 @@ try {
 
   // Addons sync
   const addPut = await call('PUT', '/addons', { addons: ['addon-a'] }, token);
-  check('PUT /addons ok', addPut.status === 200);
+  check('PUT /addons accepts legacy string IDs',
+    addPut.status === 200 && JSON.stringify(addPut.json?.addons) === JSON.stringify(['addon-a']));
+  const legacyAddGet = await call('GET', '/addons', undefined, token);
+  check('GET /addons preserves the legacy string[] response shape',
+    legacyAddGet.status === 200 && JSON.stringify(legacyAddGet.json?.addons) === JSON.stringify(['addon-a']));
+
+  const syncedAddon = {
+    id: 'addon-catalog', name: 'Catalog Example',
+    manifestURL: 'https://addons.example.org/manifest.json', enabled: false,
+    ignoredClientField: 'must not be stored',
+  };
+  const objectAddPut = await call('PUT', '/addons', { addons: [syncedAddon] }, token);
+  check('PUT /addons stores structured sync records and strips extra fields',
+    objectAddPut.status === 200 && objectAddPut.json?.addons?.length === 1 &&
+    JSON.stringify(objectAddPut.json.addons[0]) === JSON.stringify({
+      id: syncedAddon.id, name: syncedAddon.name,
+      manifestURL: syncedAddon.manifestURL, enabled: false,
+    }));
+  const objectAddGet = await call('GET', '/addons', undefined, token);
+  check('GET /addons returns the same structured records stored',
+    objectAddGet.status === 200 &&
+    JSON.stringify(objectAddGet.json?.addons) === JSON.stringify(objectAddPut.json?.addons));
+  const unsafeAddon = await call('PUT', '/addons', { addons: [{
+    id: 'unsafe', name: 'Unsafe', manifestURL: 'http://addons.example.org/manifest.json', enabled: true,
+  }] }, token);
+  check('PUT /addons rejects non-HTTPS manifest URLs', unsafeAddon.status === 400);
+  const tooLongAddonName = await call('PUT', '/addons', { addons: [{
+    id: 'too-long', name: 'n'.repeat(101),
+    manifestURL: 'https://addons.example.org/manifest.json', enabled: true,
+  }] }, token);
+  check('PUT /addons rejects text beyond the configured length limit', tooLongAddonName.status === 400);
+  const tooLongLegacyId = await call('PUT', '/addons', { addons: ['x'.repeat(201)] }, token);
+  check('PUT /addons applies the existing 200-character limit to legacy IDs', tooLongLegacyId.status === 400);
 
   // Party room owned by user (must be removed on account deletion)
   const party = await call('POST', '/party', { itemId: 'tmdb:movie:550', title: 'Fight Club' }, token);
   check('POST /party returns 201', party.status === 201);
   const partyCode = party.json?.room?.code;
+  check('created party stores a title and canonical item identifier',
+    party.json?.room?.title === 'Fight Club' && party.json?.room?.itemId === 'tmdb:movie:550');
+  check('created room has host as its only member',
+    JSON.stringify(party.json?.room?.members) === JSON.stringify(['مختبر']));
+  check('server marks the creating user as host', party.json?.room?.isHost === true);
+  const unsafeParty = await call('POST', '/party', { title: 'رابط', itemId: 'https://stream.example/video' }, token);
+  check('party creation rejects stream URLs', unsafeParty.status === 400);
+  const unsafePartyTitle = await call('POST', '/party', { title: 'https://stream.example/video' }, token);
+  check('party creation rejects URLs in the room title', unsafePartyTitle.status === 400);
+
+  const memberReg = await call('POST', '/auth/register', {
+    name: 'ضيف', email: `party-member-${Date.now()}@example.com`, password,
+  });
+  const memberToken = memberReg.json?.token;
+  const joined = await call('PUT', `/party/${partyCode}`, { join: true }, memberToken);
+  check('PUT /party/{code} joins a non-host member', joined.status === 200 &&
+    joined.json?.room?.members.includes('ضيف') && joined.json?.room?.isHost === false);
+  const joinedAgain = await call('PUT', `/party/${partyCode}`, { join: true }, memberToken);
+  check('joining the same room twice does not duplicate the member',
+    joinedAgain.status === 200 && joinedAgain.json?.room?.members.filter((name) => name === 'ضيف').length === 1);
+  const guestRename = await call('PUT', `/party/${partyCode}`, { title: 'تغيير غير مصرح' }, memberToken);
+  check('only host may update room title or item', guestRename.status === 403);
+  const hostUpdate = await call('PUT', `/party/${partyCode}`,
+    { title: 'عنوان محدّث', itemId: 'tmdb:tv:1399' }, token);
+  check('host may update room title and item id', hostUpdate.status === 200 &&
+    hostUpdate.json?.room?.title === 'عنوان محدّث' && hostUpdate.json?.room?.itemId === 'tmdb:tv:1399');
+  const guestStreamUpdate = await call('PUT', `/party/${partyCode}`,
+    { itemId: 'https://stream.example/video' }, token);
+  check('room item update rejects stream URLs', guestStreamUpdate.status === 400);
+  const left = await call('DELETE', `/party/${partyCode}`, undefined, memberToken);
+  check('DELETE /party/{code} lets a member leave without closing',
+    left.status === 200 && left.json?.left === true && !left.json?.room?.members.includes('ضيف'));
+  const notMember = await call('DELETE', `/party/${partyCode}`, undefined, memberToken);
+  check('room leave rejects a user who is no longer a member', notMember.status === 403);
+  const leftFetch = await call('GET', `/party/${partyCode}`, undefined, memberToken);
+  check('room polling is denied after leaving', leftFetch.status === 403);
+
+  const closeRoom = await call('POST', '/party', { title: 'غرفة للإغلاق' }, token);
+  const closeCode = closeRoom.json?.room?.code;
+  const closed = await call('DELETE', `/party/${closeCode}`, undefined, token);
+  check('host DELETE closes and removes the room', closed.status === 200 && closed.json?.closed === true);
+  const closedFetch = await call('GET', `/party/${closeCode}`, undefined, token);
+  check('closed room cannot be fetched', closedFetch.status === 404);
 
   // SSRF: private addon host must be rejected
   const ssrf = await call('POST', '/addons/aggregate',

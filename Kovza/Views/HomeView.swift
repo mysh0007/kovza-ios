@@ -3,8 +3,6 @@ import SwiftUI
 struct HomeView: View {
     @EnvironmentObject private var library: LibraryStore
     @EnvironmentObject private var catalog: CatalogStore
-    @EnvironmentObject private var party: PartyStore
-    @State private var showParty = false
     @EnvironmentObject private var auth: AuthStore
     @State private var selected: MediaItem?
 
@@ -82,18 +80,9 @@ struct HomeView: View {
                         .background(Color.kovzaPlaster, in: RoundedRectangle(cornerRadius: 22))
                     }
 
-                    Button { showParty = true } label: {
-                        Label("مشاهدة جماعية مع صديقك", systemImage: "person.2.fill")
-                            .kovzaFont(16).lineLimit(1)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 15)
-                            .background(Color.kovzaPlaster, in: Capsule())
-                            .foregroundStyle(Color.kovzaGold)
-                    }
-
                     if !continuing.isEmpty {
                         VStack(alignment: .leading, spacing: 14) {
-                        SectionTitle(title: "أكمل من حيث توقفت")
+                            SectionTitle(title: "أكمل من حيث توقفت")
                             ScrollView(.horizontal, showsIndicators: false) {
                                 HStack(alignment: .top, spacing: 16) {
                                     ForEach(continuing, id: \.item.id) { entry in
@@ -175,8 +164,10 @@ struct HomeView: View {
             .kovzaScreen()
             .toolbar(.hidden, for: .navigationBar)
             .sheet(item: $selected) { DetailView(item: $0) }
-            .sheet(isPresented: $showParty) { PartyView() }
-            .task { await library.pullFromServer(); await catalog.load(backendURL: auth.backendURL) }
+            .task {
+                await library.pullFromServer()
+                await catalog.load(backendURL: auth.backendURL)
+            }
         }
     }
 }

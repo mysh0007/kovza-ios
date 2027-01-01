@@ -3,6 +3,7 @@ import SwiftUI
 struct AddonsView: View {
     @EnvironmentObject private var addons: AddonsStore
     @EnvironmentObject private var addonClient: AddonClient
+    @EnvironmentObject private var auth: AuthStore
     @State private var manifestURL = ""
     @State private var checkResults: [String: String] = [:]
     @State private var checking: Set<String> = []
@@ -26,7 +27,10 @@ struct AddonsView: View {
                                 .padding(14)
                                 .background(Color.kovzaPlaster, in: RoundedRectangle(cornerRadius: 14))
                             Button("تثبيت") {
-                                Task { await addonClient.install(manifestURLString: manifestURL) }
+                                Task {
+                                    await addonClient.install(manifestURLString: manifestURL)
+                                    await addonClient.syncWithServer(backendURL: auth.backendURL)
+                                }
                             }
                             .kovzaFont(16)
                             .padding(.horizontal, 20).padding(.vertical, 14)
@@ -41,11 +45,26 @@ struct AddonsView: View {
                                 SectionTitle(title: "إضافاتي")
                                 Spacer()
                                 Button {
-                                    Task { await addonClient.updateAll() }
+                                    Task {
+                                        await addonClient.updateAll()
+                                        await addonClient.syncWithServer(backendURL: auth.backendURL)
+                                    }
                                 } label: {
                                     Label("تحديث الكل", systemImage: "arrow.triangle.2.circlepath")
                                         .kovzaFont(14).foregroundStyle(Color.kovzaAmber)
                                 }
+                                Button {
+                                    Task { await addonClient.syncWithServer(backendURL: auth.backendURL) }
+                                } label: {
+                                    Image(systemName: "icloud.and.arrow.up")
+                                        .foregroundStyle(Color.kovzaAmber)
+                                        .padding(.leading, 4)
+                                }
+                                .accessibilityLabel("مزامنة الإضافات")
+                            }
+                            if !addonClient.serverSyncAvailable {
+                                Text("تظل إضافاتك محفوظة محليًا إذا لم تتوفر مزامنة الحساب.")
+                                    .kovzaFont(12).foregroundStyle(Color.kovzaSlate)
                             }
                         }
                         ForEach(addonClient.installed) { addon in
@@ -57,7 +76,8 @@ struct AddonsView: View {
                                     VStack(alignment: .leading, spacing: 3) {
                                         Text(addon.name).kovzaFont(17)
                                         Text([addon.version.map { "إصدار \($0)" },
-                                              addon.resources.isEmpty ? nil : addon.resources.joined(separator: " · ")]
+                                              addon.resources.isEmpty ? nil : addon.resources.joined(separator: " · "),
+                                              addon.catalogs.isEmpty ? nil : "\(addon.catalogs.count) كتالوج"]
                                             .compactMap { $0 }.joined(separator: " · "))
                                             .kovzaFont(13).foregroundStyle(Color.kovzaSlate)
                                         if let description = addon.description, !description.isEmpty {
@@ -68,7 +88,10 @@ struct AddonsView: View {
                                     Spacer()
                                     Toggle("", isOn: Binding(
                                         get: { addon.enabled },
-                                        set: { addonClient.setEnabled(addon, $0) }
+                                        set: { enabled in
+                                            addonClient.setEnabled(addon, enabled)
+                                            Task { await addonClient.syncWithServer(backendURL: auth.backendURL) }
+                                        }
                                     ))
                                     .labelsHidden().tint(Color.kovzaAmber)
                                 }
@@ -97,7 +120,10 @@ struct AddonsView: View {
                                             .foregroundStyle(Color.kovzaSilver)
                                     }
                                     Button {
-                                        Task { await addonClient.update(addon) }
+                                        Task {
+                                            await addonClient.update(addon)
+                                            await addonClient.syncWithServer(backendURL: auth.backendURL)
+                                        }
                                     } label: {
                                         Label("تحديث", systemImage: "arrow.triangle.2.circlepath")
                                             .kovzaFont(14).lineLimit(1).fixedSize()
@@ -105,20 +131,29 @@ struct AddonsView: View {
                                             .background(Color.kovzaObsidian, in: Capsule())
                                             .foregroundStyle(Color.kovzaSilver)
                                     }
-                                    Button { addonClient.move(addon, up: true) } label: {
+                                    Button {
+                                        addonClient.move(addon, up: true)
+                                        Task { await addonClient.syncWithServer(backendURL: auth.backendURL) }
+                                    } label: {
                                         Image(systemName: "chevron.up")
                                             .padding(9)
                                             .background(Color.kovzaObsidian, in: Circle())
                                             .foregroundStyle(Color.kovzaSilver)
                                     }
-                                    Button { addonClient.move(addon, up: false) } label: {
+                                    Button {
+                                        addonClient.move(addon, up: false)
+                                        Task { await addonClient.syncWithServer(backendURL: auth.backendURL) }
+                                    } label: {
                                         Image(systemName: "chevron.down")
                                             .padding(9)
                                             .background(Color.kovzaObsidian, in: Circle())
                                             .foregroundStyle(Color.kovzaSilver)
                                     }
                                     Spacer()
-                                    Button(role: .destructive) { addonClient.remove(addon) } label: {
+                                    Button(role: .destructive) {
+                                        addonClient.remove(addon)
+                                        Task { await addonClient.syncWithServer(backendURL: auth.backendURL) }
+                                    } label: {
                                         Image(systemName: "trash").foregroundStyle(Color.kovzaGold)
                                     }
                                 }
@@ -145,6 +180,7 @@ struct AddonsView: View {
             }
             .kovzaScreen()
             .toolbar(.hidden, for: .navigationBar)
+            .task { await addonClient.syncWithServer(backendURL: auth.backendURL) }
         }
     }
 }

@@ -12,6 +12,10 @@ final class CatalogStore: ObservableObject {
             let id: String; let title: String; let kind: String
             let year: Int; let rating: Double; let synopsis: String
             let poster: String?; let backdrop: String?
+            let genreIds: [Int]?
+            let duration: String?
+            let ageRating: String?
+            let ratingSource: String?
         }
         let items: [Item]
     }
@@ -48,10 +52,24 @@ final class CatalogStore: ObservableObject {
         else { return [] }
         return decoded.items.map { item in
             MediaItem(id: item.id, title: item.title, kind: item.kind, year: item.year,
-                      duration: "", rating: item.rating, quality: "HD",
-                      genres: [], synopsis: item.synopsis,
+                      duration: item.duration ?? "", rating: item.rating, quality: "",
+                      genres: localizedGenres(item.genreIds ?? []), synopsis: item.synopsis,
                       posterHexA: "#3A2A1A", posterHexB: "#16181F",
-                      posterURL: item.poster, backdropURL: item.backdrop)
+                      posterURL: item.poster, backdropURL: item.backdrop,
+                      ageRating: item.ageRating, ratingSource: item.ratingSource ?? "TMDB")
         }
+    }
+
+    private func localizedGenres(_ ids: [Int]) -> [String] {
+        let names: [Int: String] = [
+            12: "مغامرة", 14: "فانتازيا", 16: "رسوم متحركة", 18: "دراما",
+            27: "رعب", 28: "حركة", 35: "كوميديا", 36: "تاريخي", 37: "غربي",
+            53: "إثارة", 80: "جريمة", 99: "وثائقي", 878: "خيال علمي",
+            9648: "غموض", 10402: "موسيقى", 10749: "رومانسي", 10751: "عائلي",
+            10752: "حرب", 10759: "حركة ومغامرة", 10762: "أطفال", 10763: "أخبار",
+            10764: "واقعي", 10765: "خيال علمي وفانتازيا", 10766: "مسلسلات",
+            10767: "حواري", 10768: "حرب وسياسة", 10770: "تلفزيوني"
+        ]
+        return ids.compactMap { names[$0] }
     }
 }

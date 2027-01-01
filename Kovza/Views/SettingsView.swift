@@ -58,6 +58,28 @@ struct SettingsView: View {
                         symbol: "arrow.down.circle")
 
                     VStack(alignment: .leading, spacing: 12) {
+                        Text("مزامنة الحساب").kovzaFont(18)
+                        Text(library.syncStatusText)
+                            .kovzaFont(14).foregroundStyle(Color.kovzaSlate)
+                        Button {
+                            Task { await library.pullFromServer() }
+                        } label: {
+                            HStack(spacing: 8) {
+                                if library.isSyncing { ProgressView().tint(Color.kovzaObsidian) }
+                                Text(library.isSyncing ? "جارٍ المزامنة…" : "مزامنة الآن").kovzaFont(15)
+                                Spacer()
+                                Image(systemName: "arrow.triangle.2.circlepath")
+                            }
+                            .padding(.horizontal, 18).padding(.vertical, 13)
+                            .background(Color.kovzaAmber, in: Capsule())
+                            .foregroundStyle(Color.kovzaObsidian)
+                        }
+                        .disabled(library.isSyncing)
+                    }
+                    .padding(18)
+                    .background(Color.kovzaPlaster, in: RoundedRectangle(cornerRadius: 18))
+
+                    VStack(alignment: .leading, spacing: 12) {
                         Text("خادم كوفزا").kovzaFont(18)
                         Text("عنوان الباك-إند لمزامنة حسابك وبروفايلاتك وتقدّمك بين أجهزتك.")
                             .kovzaFont(13).foregroundStyle(Color.kovzaSlate)

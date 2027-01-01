@@ -252,7 +252,11 @@ async function handle(req, res) {
     const profile = { id: id(), userId: user.id, name, color: '#E5A95C', isKids: false, createdAt: nowIso() };
     db.profiles.push(profile);
     saveDb();
-    return send(res, 201, { token: signToken(user), user: publicUser(user), profile: publicProfile(profile) });
+    const publicDefaultProfile = publicProfile(profile);
+    return send(res, 201, {
+      token: signToken(user), user: publicUser(user),
+      profile: publicDefaultProfile, profiles: [publicDefaultProfile],
+    });
   }
 
   if (pathname === '/auth/login' && method === 'POST') {
@@ -356,6 +360,39 @@ async function handle(req, res) {
         });
         if (!upstream.ok) return fail(res, 502, 'TMDB لم يستجب بنجاح.');
         const data = await upstream.json();
+        let ageRating = null;
+        let ageRatingRegion = null;
+        if (!isSeason) {
+          try {
+            const certificationPath = type === 'movie'
+              ? `/movie/${tmdbId}/release_dates`
+              : `/tv/${tmdbId}/content_ratings`;
+            const certificationResponse = await fetch(`https://api.themoviedb.org/3${certificationPath}`, {
+              headers: { Authorization: `Bearer ${token}`, accept: 'application/json' },
+              signal: AbortSignal.timeout(2500),
+            });
+            if (certificationResponse.ok) {
+              const certificationData = await certificationResponse.json();
+              const entries = certificationData.results || [];
+              const preferred = [
+                ...entries.filter((entry) => entry.iso_3166_1 === 'SA'),
+                ...entries.filter((entry) => entry.iso_3166_1 === 'US'),
+                ...entries.filter((entry) => !['SA', 'US'].includes(entry.iso_3166_1)),
+              ];
+              for (const entry of preferred) {
+                const values = type === 'movie'
+                  ? (entry.release_dates || []).map((release) => release.certification)
+                  : [entry.rating];
+                const certification = values.find((value) => typeof value === 'string' && value.trim());
+                if (certification) {
+                  ageRating = certification.trim();
+                  ageRatingRegion = entry.iso_3166_1 || null;
+                  break;
+                }
+              }
+            }
+          } catch { /* age ratings are optional; preserve the metadata response */ }
+        }
         const payload = isSeason
           ? {
               season: data.season_number ?? seasonNumber,
@@ -375,6 +412,9 @@ async function handle(req, res) {
               kind: type === 'tv' ? 'مسلسل' : 'فيلم',
               year: Number((data.release_date || data.first_air_date || '0').slice(0, 4)) || 0,
               rating: Math.round((data.vote_average || 0) * 10) / 10,
+              ratingSource: 'TMDB',
+              ageRating,
+              ageRatingRegion,
               synopsis: data.overview || '',
               runtime: data.runtime ?? (Array.isArray(data.episode_run_time) ? data.episode_run_time[0] ?? null : null),
               genres: (data.genres || []).map((g) => g.name),
@@ -443,6 +483,8 @@ async function handle(req, res) {
         kind: (r.media_type === 'tv' || r.name) && !r.title ? 'مسلسل' : 'فيلم',
         year: Number((r.release_date || r.first_air_date || '0').slice(0, 4)) || 0,
         rating: Math.round((r.vote_average || 0) * 10) / 10,
+        ratingSource: 'TMDB',
+        genreIds: Array.isArray(r.genre_ids) ? r.genre_ids : [],
         synopsis: r.overview || '',
         poster: r.poster_path ? `https://image.tmdb.org/t/p/w500${r.poster_path}` : null,
         backdrop: r.backdrop_path ? `https://image.tmdb.org/t/p/w1280${r.backdrop_path}` : null,
@@ -455,37 +497,92 @@ async function handle(req, res) {
     }
   }
 
-  // ----- Watch Party: غرف مشاهدة جماعية بمزامنة حالة -----
+  // ----- Watch Party: عضوية الغرفة وحالتها فقط (لا روابط بث أو ترحيل فيديو) -----
+  const publicPartyRoom = (room, viewer) => {
+    const { memberIds, ...visible } = room;
+    return { ...visible, isHost: room.hostId === viewer.id };
+  };
+  const hasPartyLink = (value) => /(?:https?:\/\/|rtsp:|rtmp:|mms:|magnet:|ftp:|(?:^|\s)www\.)/i.test(value);
   if (pathname === '/party' && method === 'POST') {
     const body = await readBody(req);
+    const itemId = cleanStr(body.itemId, 120);
+    const title = cleanStr(body.title, 160) || itemId;
+    if (!title || hasPartyLink(title) || hasPartyLink(itemId)) {
+      return fail(res, 400, 'أدخل عنوانًا أو معرّف عمل صالحًا؛ لا تُقبل روابط البث.');
+    }
+    const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    let code;
+    do {
+      code = Array.from(crypto.randomBytes(6), (byte) => alphabet[byte % alphabet.length]).join('');
+    } while (partyRooms.has(code));
     const room = {
-      code: Math.random().toString(36).slice(2, 8).toUpperCase(),
+      code,
       hostId: user.id,
-      itemId: cleanStr(body.itemId, 120),
-      title: cleanStr(body.title, 160),
+      itemId,
+      title,
       positionSeconds: 0,
       playing: false,
       updatedAt: nowIso(),
       members: [user.name],
+      memberIds: [user.id],
     };
     partyRooms.set(room.code, room);
-    return send(res, 201, { room });
+    return send(res, 201, { room: publicPartyRoom(room, user) });
   }
   const partyMatch = pathname.match(/^\/party\/([A-Z0-9]{6})$/);
   if (partyMatch && method === 'GET') {
     const room = partyRooms.get(partyMatch[1]);
     if (!room) return fail(res, 404, 'الغرفة غير موجودة.');
-    return send(res, 200, { room });
+    if (!room.memberIds.includes(user.id)) return fail(res, 403, 'انضم إلى الغرفة أولًا.');
+    return send(res, 200, { room: publicPartyRoom(room, user) });
   }
   if (partyMatch && method === 'PUT') {
     const room = partyRooms.get(partyMatch[1]);
     if (!room) return fail(res, 404, 'الغرفة غير موجودة.');
     const body = await readBody(req);
-    if (typeof body.positionSeconds === 'number') room.positionSeconds = Math.max(0, body.positionSeconds);
+    const changesMetadata = body.title !== undefined || body.itemId !== undefined;
+    if (changesMetadata && room.hostId !== user.id) {
+      return fail(res, 403, 'تعديل عنوان الغرفة متاح للمضيف فقط.');
+    }
+    let updatedTitle;
+    let updatedItemId;
+    if (body.title !== undefined || body.itemId !== undefined) {
+      if (body.title !== undefined) {
+        updatedTitle = cleanStr(body.title, 160);
+        if (!updatedTitle || hasPartyLink(updatedTitle)) return fail(res, 400, 'عنوان الغرفة غير صالح أو يحتوي رابطًا.');
+      }
+      if (body.itemId !== undefined) {
+        updatedItemId = cleanStr(body.itemId, 120);
+        if (hasPartyLink(updatedItemId)) return fail(res, 400, 'لا تُقبل روابط البث أو الروابط الخارجية.');
+      }
+    }
+    if (body.join === true && !room.memberIds.includes(user.id)) {
+      room.memberIds.push(user.id);
+      room.members.push(user.name);
+    }
+    if (!room.memberIds.includes(user.id)) return fail(res, 403, 'انضم إلى الغرفة أولًا.');
+    if (updatedTitle !== undefined) room.title = updatedTitle;
+    if (updatedItemId !== undefined) room.itemId = updatedItemId;
+    if (typeof body.positionSeconds === 'number' && Number.isFinite(body.positionSeconds)) {
+      room.positionSeconds = Math.max(0, body.positionSeconds);
+    }
     if (typeof body.playing === 'boolean') room.playing = body.playing;
-    if (body.join && !room.members.includes(user.name)) room.members.push(user.name);
     room.updatedAt = nowIso();
-    return send(res, 200, { room });
+    return send(res, 200, { room: publicPartyRoom(room, user) });
+  }
+  if (partyMatch && method === 'DELETE') {
+    const room = partyRooms.get(partyMatch[1]);
+    if (!room) return fail(res, 404, 'الغرفة غير موجودة.');
+    if (!room.memberIds.includes(user.id)) return fail(res, 403, 'لست عضوًا في هذه الغرفة.');
+    if (room.hostId === user.id) {
+      partyRooms.delete(room.code);
+      return send(res, 200, { ok: true, closed: true });
+    }
+    const index = room.memberIds.indexOf(user.id);
+    room.memberIds.splice(index, 1);
+    room.members.splice(index, 1);
+    room.updatedAt = nowIso();
+    return send(res, 200, { ok: true, left: true, room: publicPartyRoom(room, user) });
   }
 
   // ----- Profiles CRUD -----
@@ -606,11 +703,44 @@ async function handle(req, res) {
   if (pathname === '/addons' && method === 'PUT') {
     const body = await readBody(req);
     const addons = body.addons;
-    if (!Array.isArray(addons) || addons.length > 100 ||
-        !addons.every((a) => typeof a === 'string' && a.length <= 200)) {
-      return fail(res, 400, 'الإضافات يجب أن تكون قائمة معرّفات نصية.');
+    if (!Array.isArray(addons) || addons.length > 100) {
+      return fail(res, 400, 'الإضافات يجب أن تكون قائمة بحد أقصى ١٠٠ عنصر.');
     }
-    db.addons[user.id] = [...new Set(addons)];
+    const sanitized = [];
+    for (const addon of addons) {
+      if (typeof addon === 'string') {
+        if (addon.length > 200) return fail(res, 400, 'معرّف الإضافة النصي أطول من الحد المسموح.');
+        sanitized.push(addon); // legacy clients sync identifiers as string[]
+        continue;
+      }
+      if (!addon || typeof addon !== 'object' || Array.isArray(addon)) {
+        return fail(res, 400, 'صيغة الإضافة غير صحيحة.');
+      }
+      const addonId = typeof addon.id === 'string' ? addon.id.trim() : '';
+      const name = typeof addon.name === 'string' ? addon.name.trim() : '';
+      const manifestURL = typeof addon.manifestURL === 'string' ? addon.manifestURL.trim() : '';
+      if (!addonId || addonId.length > 200 || !name || name.length > 100 ||
+          !manifestURL || manifestURL.length > 2048 || typeof addon.enabled !== 'boolean') {
+        return fail(res, 400, 'بيانات الإضافة غير صحيحة أو تجاوزت حدود الطول.');
+      }
+      let parsedManifest;
+      try { parsedManifest = new URL(manifestURL); }
+      catch { return fail(res, 400, 'رابط بيان الإضافة غير صحيح.'); }
+      if (parsedManifest.protocol !== 'https:' || !parsedManifest.hostname ||
+          parsedManifest.username || parsedManifest.password) {
+        return fail(res, 400, 'رابط بيان الإضافة يجب أن يكون HTTPS آمنًا.');
+      }
+      // Whitelist sync fields so clients cannot persist arbitrary properties.
+      sanitized.push({ id: addonId, name, manifestURL, enabled: addon.enabled });
+    }
+    // Preserve the legacy de-duplication behavior, and deduplicate structured
+    // records by id so all devices converge on one record per add-on.
+    const byId = new Map();
+    for (const addon of sanitized) {
+      const key = typeof addon === 'string' ? `string:${addon}` : `object:${addon.id}`;
+      byId.set(key, addon);
+    }
+    db.addons[user.id] = [...byId.values()];
     saveDb();
     return send(res, 200, { addons: db.addons[user.id] });
   }

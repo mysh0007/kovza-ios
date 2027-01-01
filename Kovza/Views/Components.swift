@@ -71,7 +71,9 @@ struct PosterCard: View {
                 }
             }
             Text(item.title).kovzaFont(16).lineLimit(1)
-            Text("\(item.year) · \(item.quality)")
+            Text(item.quality.isEmpty
+                 ? "\(item.year) · ★ \(String(format: "%.1f", item.rating)) · \(item.ratingSource ?? "TMDB")"
+                 : "\(item.year) · \(item.quality)")
                 .kovzaFont(13).foregroundStyle(Color.kovzaSlate)
         }
         .frame(width: width, alignment: .leading)
