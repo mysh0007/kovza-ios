@@ -127,7 +127,6 @@ struct AddonsView: View {
                                 Text(result).kovzaFont(13)
                                     .foregroundStyle(result.hasPrefix("سليمة") ? Color.kovzaGold : Color.kovzaAmber)
                             }
-                            }
                             .padding(16)
                             .background(Color.kovzaPlaster, in: RoundedRectangle(cornerRadius: 16))
                             .opacity(addon.enabled ? 1 : 0.55)
