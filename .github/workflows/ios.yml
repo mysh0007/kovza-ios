@@ -19,6 +19,10 @@ jobs:
       - uses: actions/checkout@v4
       - name: إصدار Xcode
         run: xcodebuild -version
+      - name: توليد المشروع
+        run: |
+          brew install xcodegen
+          xcodegen generate
       - name: بناء للمحاكي دون توقيع
         run: |
           xcodebuild build \
@@ -39,6 +43,10 @@ jobs:
       APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
     steps:
       - uses: actions/checkout@v4
+      - name: توليد المشروع
+        run: |
+          brew install xcodegen
+          xcodegen generate
       - name: تجهيز مفتاح App Store Connect
         run: |
           mkdir -p ~/.appstoreconnect/private_keys
