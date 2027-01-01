@@ -38,7 +38,7 @@ final class CatalogStore: ObservableObject {
             MediaItem(id: item.id, title: item.title, kind: item.kind, year: item.year,
                       duration: "", rating: item.rating, quality: "HD",
                       genres: [], synopsis: item.synopsis,
-                      posterStart: "#3A2A1A", posterEnd: "#16181F",
+                      posterHexA: "#3A2A1A", posterHexB: "#16181F",
                       posterURL: item.poster)
         }
     }
