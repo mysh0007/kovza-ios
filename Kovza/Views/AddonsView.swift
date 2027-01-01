@@ -122,10 +122,10 @@ struct AddonsView: View {
                                         Image(systemName: "trash").foregroundStyle(Color.kovzaGold)
                                     }
                                 }
-                            }
-                            if let result = checkResults[addon.id] {
-                                Text(result).kovzaFont(13)
-                                    .foregroundStyle(result.hasPrefix("سليمة") ? Color.kovzaGold : Color.kovzaAmber)
+                                if let result = checkResults[addon.id] {
+                                    Text(result).kovzaFont(13)
+                                        .foregroundStyle(result.hasPrefix("سليمة") ? Color.kovzaGold : Color.kovzaAmber)
+                                }
                             }
                             .padding(16)
                             .background(Color.kovzaPlaster, in: RoundedRectangle(cornerRadius: 16))
