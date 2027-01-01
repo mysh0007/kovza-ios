@@ -209,9 +209,10 @@ async function handle(req, res) {
     });
   }
 
-  // Everything below requires auth.
-  const user = requireAuth(req, res);
-  if (!user) return;
+  // TMDB catalog is public; everything else below requires auth.
+  const isPublicCatalog = pathname.startsWith('/tmdb/') && method === 'GET';
+  const user = isPublicCatalog ? null : requireAuth(req, res);
+  if (!isPublicCatalog && !user) return;
 
   if (pathname === '/me' && method === 'GET') {
     return send(res, 200, { user: publicUser(user), profiles: profilesOf(user.id).map(publicProfile) });

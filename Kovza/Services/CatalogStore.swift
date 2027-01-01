@@ -27,10 +27,11 @@ final class CatalogStore: ObservableObject {
     }
 
     private func fetch(_ urlString: String) async -> [MediaItem] {
-        guard let url = URL(string: urlString),
-              let token = Keychain.read("kovza.token") else { return [] }
+        guard let url = URL(string: urlString) else { return [] }
         var request = URLRequest(url: url)
-        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        if let token = Keychain.read("kovza.token") {
+            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        }
         guard let (data, _) = try? await URLSession.shared.data(for: request),
               let decoded = try? JSONDecoder().decode(Response.self, from: data)
         else { return [] }
@@ -39,7 +40,7 @@ final class CatalogStore: ObservableObject {
                       duration: "", rating: item.rating, quality: "HD",
                       genres: [], synopsis: item.synopsis,
                       posterHexA: "#3A2A1A", posterHexB: "#16181F",
-                      posterURL: item.poster)
+                      posterURL: item.poster, backdropURL: item.backdrop)
         }
     }
 }

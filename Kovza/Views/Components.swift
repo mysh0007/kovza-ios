@@ -25,6 +25,7 @@ struct KovzaEmblem: View {
                 }.fill(Color.kovzaGold)
             }
         }
+        .environment(\.layoutDirection, .leftToRight)
     }
 }
 
@@ -47,10 +48,16 @@ struct PosterCard: View {
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
                     .fill(item.posterGradient)
                     .frame(width: width, height: width * 1.45)
-                    .overlay(alignment: .center) {
-                        KovzaEmblem().frame(width: width * 0.34, height: width * 0.38)
-                            .opacity(0.9)
+                    .overlay {
+                        if let poster = item.posterURL, let url = URL(string: poster) {
+                            AsyncImage(url: url) { image in
+                                image.resizable().scaledToFill()
+                            } placeholder: { Color.clear }
+                            .frame(width: width, height: width * 1.45)
+                            .clipped()
+                        }
                     }
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                 if let progress, progress > 0 {
                     GeometryReader { geo in
                         ZStack(alignment: .leading) {

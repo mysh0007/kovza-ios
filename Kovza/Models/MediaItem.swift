@@ -15,6 +15,7 @@ struct MediaItem: Identifiable, Hashable {
     /// رابط بث مرخّص يأتي من الإضافة الرسمية لاحقًا. فارغ في نسخة المعاينة.
     var streamURL: URL? = nil
     var posterURL: String? = nil
+    var backdropURL: String? = nil
 
     var posterGradient: LinearGradient {
         LinearGradient(colors: [Color(hex: posterHexA), Color(hex: posterHexB)],

@@ -11,7 +11,7 @@ struct AddonsView: View {
                 VStack(alignment: .leading, spacing: 20) {
                     KovzaHeader()
                     Text("الإضافات").kovzaFont(32)
-                    Text("إضافات رسمية ومصادر مرخّصة فقط.")
+                    Text("ثبّت إضافتك برابطها، وتظهر مصادرها داخل صفحة كل عمل.")
                         .kovzaFont(15).foregroundStyle(Color.kovzaSlate)
 
                     VStack(alignment: .leading, spacing: 12) {
@@ -53,29 +53,12 @@ struct AddonsView: View {
                         }
                     }
 
-                    SectionTitle(title: "إضافات كوفزا")
-                    ForEach(SampleData.addons) { addon in
-                        HStack(spacing: 16) {
-                            Image(systemName: addon.symbol)
-                                .font(.system(size: 22))
-                                .foregroundStyle(Color.kovzaAmber)
-                                .frame(width: 52, height: 52)
-                                .background(Color.kovzaObsidian, in: RoundedRectangle(cornerRadius: 14))
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(addon.name).kovzaFont(18)
-                                Text(addon.detail).kovzaFont(14)
-                                    .foregroundStyle(Color.kovzaSlate)
-                            }
-                            Spacer()
-                            Toggle("", isOn: Binding(
-                                get: { addons.enabled.contains(addon.id) },
-                                set: { _ in addons.toggle(addon) }
-                            ))
-                            .labelsHidden()
-                            .tint(Color.kovzaAmber)
-                        }
-                        .padding(18)
-                        .background(Color.kovzaPlaster, in: RoundedRectangle(cornerRadius: 18))
+                    if addonClient.installed.isEmpty {
+                        Text("لا إضافات مثبّتة بعد. الصق رابط manifest.json لإضافة تثق بها واضغط تثبيت.")
+                            .kovzaFont(15).foregroundStyle(Color.kovzaSlate)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(18)
+                            .background(Color.kovzaPlaster, in: RoundedRectangle(cornerRadius: 16))
                     }
                 }
                 .padding(20)

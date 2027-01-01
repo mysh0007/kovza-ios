@@ -6,10 +6,10 @@ struct HomeView: View {
     @EnvironmentObject private var auth: AuthStore
     @State private var selected: MediaItem?
 
-    private var featured: MediaItem { catalog.trending.first ?? SampleData.items[2] }
+    private var featured: MediaItem? { catalog.trending.first }
     private var continuing: [(item: MediaItem, progress: WatchProgress)] {
         library.continueWatching.compactMap { entry in
-            SampleData.items.first { $0.id == entry.itemId }.map { ($0, entry) }
+            (catalog.trending + catalog.movies + catalog.series).first { $0.id == entry.itemId }.map { ($0, entry) }
         }
     }
 
@@ -20,18 +20,30 @@ struct HomeView: View {
                     KovzaHeader()
 
                     // العمل المميز
+                    if let featured {
                     Button { selected = featured } label: {
                         ZStack(alignment: .bottomLeading) {
                             RoundedRectangle(cornerRadius: 22, style: .continuous)
                                 .fill(featured.posterGradient)
-                                .frame(height: 400)
+                                .frame(height: 320)
                                 .overlay {
                                     RadialGradient(colors: [Color.kovzaAmber.opacity(0.30), .clear],
                                                    center: .center, startRadius: 10, endRadius: 260)
                                 }
-                                .overlay(alignment: .center) {
-                                    KovzaEmblem().frame(width: 92, height: 104).opacity(0.95)
+                                .overlay {
+                                    if let backdrop = featured.backdropURL ?? featured.posterURL,
+                                       let url = URL(string: backdrop) {
+                                        AsyncImage(url: url) { image in
+                                            image.resizable().scaledToFill()
+                                        } placeholder: { Color.clear }
+                                        .frame(height: 320).clipped()
+                                    }
                                 }
+                                .overlay {
+                                    LinearGradient(colors: [.clear, Color.kovzaObsidian.opacity(0.92)],
+                                                   startPoint: .center, endPoint: .bottom)
+                                }
+                                .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
                             VStack(alignment: .leading, spacing: 8) {
                                 Text(featured.title).kovzaFont(34)
                                 Text("\(featured.kind) · \(featured.year) · \(featured.quality)")
@@ -58,6 +70,15 @@ struct HomeView: View {
                         }
                     }
                     .buttonStyle(.plain)
+                    } else {
+                        VStack(spacing: 14) {
+                            ProgressView().tint(Color.kovzaAmber)
+                            Text("جارٍ جلب الكتالوج…").kovzaFont(16)
+                                .foregroundStyle(Color.kovzaSlate)
+                        }
+                        .frame(maxWidth: .infinity).frame(height: 220)
+                        .background(Color.kovzaPlaster, in: RoundedRectangle(cornerRadius: 22))
+                    }
 
                     if !continuing.isEmpty {
                         VStack(alignment: .leading, spacing: 14) {
@@ -82,9 +103,37 @@ struct HomeView: View {
                         SectionTitle(title: "رائج الليلة")
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(alignment: .top, spacing: 16) {
-                                ForEach(catalog.isLoaded ? catalog.trending : SampleData.items) { item in
+                                ForEach(catalog.trending) { item in
                                     Button { selected = item } label: { PosterCard(item: item) }
                                         .buttonStyle(.plain)
+                                }
+                            }
+                        }
+                    }
+
+                    if !catalog.movies.isEmpty {
+                        VStack(alignment: .leading, spacing: 14) {
+                            SectionTitle(title: "أفلام رائجة")
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(alignment: .top, spacing: 16) {
+                                    ForEach(catalog.movies) { item in
+                                        Button { selected = item } label: { PosterCard(item: item) }
+                                            .buttonStyle(.plain)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if !catalog.series.isEmpty {
+                        VStack(alignment: .leading, spacing: 14) {
+                            SectionTitle(title: "مسلسلات رائجة")
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(alignment: .top, spacing: 16) {
+                                    ForEach(catalog.series) { item in
+                                        Button { selected = item } label: { PosterCard(item: item) }
+                                            .buttonStyle(.plain)
+                                    }
                                 }
                             }
                         }
@@ -101,7 +150,7 @@ struct HomeView: View {
                         } else {
                             ScrollView(.horizontal, showsIndicators: false) {
                                 HStack(alignment: .top, spacing: 16) {
-                                    ForEach(SampleData.items.filter { library.watchlist.contains($0.id) }) { item in
+                                    ForEach((catalog.trending + catalog.movies + catalog.series).filter { library.watchlist.contains($0.id) }) { item in
                                         Button { selected = item } label: { PosterCard(item: item) }
                                             .buttonStyle(.plain)
                                     }
