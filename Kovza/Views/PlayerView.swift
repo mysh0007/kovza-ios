@@ -10,6 +10,8 @@ struct PlayerView: View {
 
     @EnvironmentObject private var library: LibraryStore
     @EnvironmentObject private var addonClient: AddonClient
+    @EnvironmentObject private var party: PartyStore
+    @State private var partyTick = 0
     @Environment(\.dismiss) private var dismiss
 
     @State private var isPlaying = false

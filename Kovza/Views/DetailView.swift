@@ -4,6 +4,7 @@ struct DetailView: View {
     let item: MediaItem
     @EnvironmentObject private var library: LibraryStore
     @EnvironmentObject private var addonClient: AddonClient
+    @EnvironmentObject private var party: PartyStore
     @EnvironmentObject private var downloads: DownloadManager
     @Environment(\.dismiss) private var dismiss
     @State private var showPlayer = false
@@ -13,6 +14,8 @@ struct DetailView: View {
     @State private var chosenSource: StreamSource?
 
     @State private var episodes: [Episode] = []
+    @State private var nextEpisode: (season: Int, number: Int, title: String, airDate: String)?
+    @State private var notifySet = false
 
     var body: some View {
         ScrollView(showsIndicators: false) {
@@ -94,6 +97,59 @@ struct DetailView: View {
                                 Capsule().fill(Color.kovzaAmber).frame(width: geo.size.width * entry.percent)
                             }
                         }.frame(height: 5)
+                    }
+                }
+
+                if let next = nextEpisode {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Label("الحلقة القادمة: الموسم \(next.season) · الحلقة \(next.number)",
+                              systemImage: "calendar.badge.clock")
+                            .kovzaFont(16).foregroundStyle(Color.kovzaGold)
+                        Text("\(next.title) · تصدر \(next.airDate) — التنبيه صباح يوم الصدور بتوقيت الرياض، لأن مصدر المواعيد يعطي اليوم دون ساعة.")
+                            .kovzaFont(14).foregroundStyle(Color.kovzaSlate)
+                        Button {
+                            Task {
+                                notifySet = await EpisodeNotifier.schedule(
+                                    title: item.title, season: next.season,
+                                    number: next.number, airDate: next.airDate)
+                            }
+                        } label: {
+                            Label(notifySet ? "التنبيه مفعّل" : "نبّهني عند صدورها",
+                                  systemImage: notifySet ? "bell.fill" : "bell")
+                                .kovzaFont(15)
+                                .padding(.horizontal, 18).padding(.vertical, 11)
+                                .background(notifySet ? Color.kovzaPlaster : Color.kovzaAmber, in: Capsule())
+                                .foregroundStyle(notifySet ? Color.kovzaGold : Color.kovzaObsidian)
+                        }
+                    }
+                    .padding(16)
+                    .background(Color.kovzaPlaster, in: RoundedRectangle(cornerRadius: 16))
+                }
+
+                VStack(alignment: .leading, spacing: 10) {
+                    SectionTitle(title: "مشاهدة جماعية")
+                    if let code = party.roomCode {
+                        Text("رمز الغرفة: \(code) — أعطه صديقك ليدخل من الرئيسية، وتتزامن المشاهدة بينكما.")
+                            .kovzaFont(15)
+                        if !party.members.isEmpty {
+                            Text("في الغرفة: \(party.members.joined(separator: "، "))")
+                                .kovzaFont(14).foregroundStyle(Color.kovzaSlate)
+                        }
+                        Button("إنهاء الغرفة") { party.leave() }
+                            .kovzaFont(14).foregroundStyle(Color.kovzaGold)
+                    } else {
+                        Button {
+                            Task { await party.create(item: item) }
+                        } label: {
+                            Label("أنشئ غرفة وشاهد مع صديقك", systemImage: "person.2.fill")
+                                .kovzaFont(15)
+                                .padding(.horizontal, 18).padding(.vertical, 11)
+                                .background(Color.kovzaPlaster, in: Capsule())
+                                .foregroundStyle(Color.kovzaSilver)
+                        }
+                    }
+                    if let error = party.errorMessage {
+                        Text(error).kovzaFont(13).foregroundStyle(Color.kovzaGold)
                     }
                 }
 
@@ -189,7 +245,7 @@ struct DetailView: View {
             loadingSources = true
             sources = await addonClient.streams(for: item)
             loadingSources = false
-            if item.kind == "مسلسل" { await loadEpisodes() }
+            if item.kind == "مسلسل" { await loadEpisodes(); await loadNextEpisode() }
         }
         .fullScreenCover(isPresented: $showPlayer) {
             PlayerView(item: item, episode: selectedEpisode,
@@ -213,6 +269,19 @@ struct DetailView: View {
                 durationMinutes: (entry["runtime"] as? NSNumber)?.intValue ?? 0,
                 airDate: (entry["airDate"] as? String) ?? "")
         }
+    }
+
+    private func loadNextEpisode() async {
+        let parts = item.id.split(separator: ":")
+        guard parts.count == 3, parts[0] == "tmdb",
+              let url = URL(string: "https://kovza.dayyifna.live/api/tmdb/details?type=tv&id=\(parts[2])"),
+              let (data, _) = try? await URLSession.shared.data(from: url),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let next = json["nextEpisode"] as? [String: Any],
+              let airDate = next["airDate"] as? String else { return }
+        nextEpisode = ((next["season"] as? NSNumber)?.intValue ?? 1,
+                       (next["number"] as? NSNumber)?.intValue ?? 1,
+                       (next["title"] as? String) ?? "", airDate)
     }
 
     private var resumeLabel: String {

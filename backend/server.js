@@ -386,6 +386,13 @@ async function handle(req, res) {
                 episodeCount: season.episode_count ?? null,
                 airDate: season.air_date || null,
               })),
+              nextEpisode: data.next_episode_to_air ? {
+                season: data.next_episode_to_air.season_number,
+                number: data.next_episode_to_air.episode_number,
+                title: data.next_episode_to_air.name || '',
+                airDate: data.next_episode_to_air.air_date || null,
+                runtime: data.next_episode_to_air.runtime ?? null,
+              } : null,
               poster: data.poster_path ? `https://image.tmdb.org/t/p/w500${data.poster_path}` : null,
               backdrop: data.backdrop_path ? `https://image.tmdb.org/t/p/w1280${data.backdrop_path}` : null,
             };

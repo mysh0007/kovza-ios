@@ -3,6 +3,8 @@ import SwiftUI
 struct HomeView: View {
     @EnvironmentObject private var library: LibraryStore
     @EnvironmentObject private var catalog: CatalogStore
+    @EnvironmentObject private var party: PartyStore
+    @State private var joinCode = ""
     @EnvironmentObject private var auth: AuthStore
     @State private var selected: MediaItem?
 
@@ -82,7 +84,26 @@ struct HomeView: View {
 
                     if !continuing.isEmpty {
                         VStack(alignment: .leading, spacing: 14) {
-                            SectionTitle(title: "أكمل من حيث توقفت")
+                            HStack(spacing: 10) {
+                            TextField("رمز غرفة المشاهدة", text: $joinCode)
+                                .kovzaFont(15).autocorrectionDisabled()
+                                .textInputAutocapitalization(.characters)
+                                .padding(13)
+                                .background(Color.kovzaPlaster, in: RoundedRectangle(cornerRadius: 13))
+                            Button("انضم") {
+                                Task {
+                                    if let joined = await party.join(code: joinCode),
+                                       let found = catalog.allItems.first(where: { $0.id == joined.itemId }) {
+                                        selected = found
+                                    }
+                                }
+                            }
+                            .kovzaFont(15)
+                            .padding(.horizontal, 18).padding(.vertical, 13)
+                            .background(Color.kovzaAmber, in: Capsule())
+                            .foregroundStyle(Color.kovzaObsidian)
+                        }
+                        SectionTitle(title: "أكمل من حيث توقفت")
                             ScrollView(.horizontal, showsIndicators: false) {
                                 HStack(alignment: .top, spacing: 16) {
                                     ForEach(continuing, id: \.item.id) { entry in
@@ -164,7 +185,7 @@ struct HomeView: View {
             .kovzaScreen()
             .toolbar(.hidden, for: .navigationBar)
             .sheet(item: $selected) { DetailView(item: $0) }
-            .task { await catalog.load(backendURL: auth.backendURL) }
+            .task { await library.pullFromServer(); await catalog.load(backendURL: auth.backendURL) }
         }
     }
 }
