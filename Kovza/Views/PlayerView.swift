@@ -43,7 +43,7 @@ struct PlayerView: View {
                     Text(episode.map { "\(item.title) · \($0.title)" } ?? item.title)
                         .kovzaFont(26)
                     Text(sourceURL == nil
-                         ? "لا مصدر تشغيل بعد. ثبّت إضافة رسمية أو مصدرًا مرخّصًا."
+                         ? "لا مصدر قابل للتشغيل لهذا العمل من إضافاتك. ارجع واختر مصدرًا من القائمة، أو جرّب عملًا آخر."
                          : "الاتصال متوقف مؤقتاً.")
                         .kovzaFont(15).foregroundStyle(Color.kovzaSlate)
                         .multilineTextAlignment(.center)

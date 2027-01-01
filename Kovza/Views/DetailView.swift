@@ -63,14 +63,19 @@ struct DetailView: View {
                 }
 
                 HStack(spacing: 12) {
-                    Button { showPlayer = true } label: {
-                        Label(resumeLabel, systemImage: "play.fill")
+                    Button {
+                        if chosenSource == nil { chosenSource = sources.first }
+                        showPlayer = true
+                    } label: {
+                        Label(sources.isEmpty ? "لا مصدر تشغيل بعد" : resumeLabel,
+                              systemImage: sources.isEmpty ? "play.slash" : "play.fill")
                             .kovzaFont(18)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 16)
-                            .background(Color.kovzaAmber, in: Capsule())
-                            .foregroundStyle(Color.kovzaObsidian)
+                            .background(sources.isEmpty ? Color.kovzaPlaster : Color.kovzaAmber, in: Capsule())
+                            .foregroundStyle(sources.isEmpty ? Color.kovzaSlate : Color.kovzaObsidian)
                     }
+                    .disabled(sources.isEmpty)
                     Button { library.toggle(item) } label: {
                         Image(systemName: library.watchlist.contains(item.id) ? "bookmark.fill" : "bookmark")
                             .font(.system(size: 19)).padding(17)
