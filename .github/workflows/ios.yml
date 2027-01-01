@@ -51,6 +51,14 @@ jobs:
         run: |
           mkdir -p ~/.appstoreconnect/private_keys
           echo "$ASC_KEY_BASE64" | base64 --decode > ~/.appstoreconnect/private_keys/AuthKey_${ASC_KEY_ID}.p8
+      - name: استخراج معرّف الفريق
+        run: |
+          if [ -z "$APPLE_TEAM_ID" ]; then
+            OUT=$(xcrun altool --list-providers --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER_ID" 2>&1 || true)
+            echo "$OUT"
+            TEAM=$(echo "$OUT" | grep -oE '[A-Z0-9]{10}' | head -1)
+            echo "APPLE_TEAM_ID=$TEAM" >> "$GITHUB_ENV"
+          fi
       - name: أرشفة موقعة
         run: |
           xcodebuild archive \
