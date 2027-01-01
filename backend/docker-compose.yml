@@ -5,7 +5,9 @@ services:
     environment:
       NODE_ENV: production
       PORT: "8080"
-      KOVZA_JWT_SECRET: ${KOVZA_JWT_SECRET:?ضع KOVZA_JWT_SECRET في ملف .env}
+      KOVZA_JWT_SECRET: ${KOVZA_JWT_SECRET:-}
+      JWT_SECRET: ${JWT_SECRET:-}
+      TMDB_TOKEN: ${TMDB_TOKEN:-}
     volumes:
       - kovza-data:/app/data
     expose:
@@ -23,6 +25,7 @@ services:
       - "443:443"
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ../landing:/srv/landing:ro
       - caddy-data:/data
       - caddy-config:/config
 

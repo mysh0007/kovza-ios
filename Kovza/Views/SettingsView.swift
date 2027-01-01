@@ -49,6 +49,9 @@ struct SettingsView: View {
                         }
                     }
 
+                    if let error = auth.errorMessage {
+                        Text(error).kovzaFont(14).foregroundStyle(Color.kovzaGold)
+                    }
                     row(title: "المظهر", detail: "سينما خاصة. داكن دائمًا.", symbol: "moon")
                     row(title: "الخط", detail: "ثمانية في كل النصوص.", symbol: "textformat")
                     row(title: "التنزيلات", detail: "المساحة المستخدمة \(downloads.totalSizeText).",
@@ -108,7 +111,6 @@ struct SettingsView: View {
                                 isPresented: $confirmDeleteAccount, titleVisibility: .visible) {
                 Button("حذف الحساب", role: .destructive) {
                     auth.deleteAccount()
-                    dismiss()
                 }
                 Button("إلغاء", role: .cancel) {}
             }

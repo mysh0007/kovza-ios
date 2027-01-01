@@ -9,6 +9,8 @@ const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const { URL } = require('url');
+const dns = require('dns').promises;
+const net = require('net');
 
 const PORT = parseInt(process.env.PORT || '8080', 10);
 const HOST = process.env.HOST || '0.0.0.0';
@@ -18,7 +20,7 @@ const BODY_LIMIT = 256 * 1024; // 256 KB
 const TOKEN_TTL_SECONDS = 30 * 24 * 60 * 60; // 30 days
 const MAX_PROFILES = 5;
 
-let JWT_SECRET = process.env.KOVZA_JWT_SECRET || '';
+let JWT_SECRET = process.env.KOVZA_JWT_SECRET || process.env.JWT_SECRET || '';
 if (!JWT_SECRET) {
   if (process.env.NODE_ENV === 'production') {
     console.error('KOVZA_JWT_SECRET مطلوب في بيئة الإنتاج. أوقف التشغيل.');
@@ -159,6 +161,65 @@ function resolveProfile(user, profileId, res) {
   return profile;
 }
 
+// ---------- SSRF guard for addon aggregator ----------
+function isPrivateIp(ip) {
+  if (net.isIPv4(ip)) {
+    const [a, b] = ip.split('.').map(Number);
+    return a === 0 || a === 10 || a === 127 ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168) ||
+      (a === 169 && b === 254) ||
+      (a === 100 && b >= 64 && b <= 127) ||
+      a >= 224;
+  }
+  if (net.isIPv6(ip)) {
+    const lower = ip.toLowerCase();
+    if (lower === '::1' || lower === '::') return true;
+    if (lower.startsWith('fe8') || lower.startsWith('fe9') ||
+        lower.startsWith('fea') || lower.startsWith('feb')) return true; // link-local fe80::/10
+    if (lower.startsWith('fc') || lower.startsWith('fd')) return true; // unique-local fc00::/7
+    const mapped = lower.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
+    if (mapped) return isPrivateIp(mapped[1]);
+    return false;
+  }
+  return true; // unparseable: reject
+}
+async function assertPublicHttpsUrl(url) {
+  if (url.protocol !== 'https:') throw new Error('protocol');
+  const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (!host || host === 'localhost' || host.endsWith('.local') || host.endsWith('.internal')) {
+    throw new Error('host');
+  }
+  if (net.isIP(host)) {
+    if (isPrivateIp(host)) throw new Error('private-ip');
+    return;
+  }
+  const records = await dns.lookup(host, { all: true, verbatim: true });
+  if (!records.length || records.some((r) => isPrivateIp(r.address))) {
+    throw new Error('dns-private');
+  }
+}
+async function fetchAddonJson(target) {
+  let current = new URL(target);
+  for (let hop = 0; hop <= 3; hop++) {
+    await assertPublicHttpsUrl(current); // re-validated on every redirect hop
+    const upstream = await fetch(current, {
+      redirect: 'manual',
+      signal: AbortSignal.timeout(8000),
+      headers: { accept: 'application/json' },
+    });
+    if (upstream.status >= 300 && upstream.status < 400) {
+      const location = upstream.headers.get('location');
+      if (!location || hop === 3) throw new Error('redirect');
+      current = new URL(location, current);
+      continue;
+    }
+    if (!upstream.ok) throw new Error('upstream');
+    return upstream.json();
+  }
+  throw new Error('redirect');
+}
+
 // ---------- Routes ----------
 async function handle(req, res) {
   const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
@@ -220,13 +281,14 @@ async function handle(req, res) {
 
   // حذف الحساب نهائيًا (مطلب App Store للتطبيقات ذات الحسابات)
   if (pathname === '/me' && method === 'DELETE') {
-    const profileIds = profilesOf(user.id).map((p) => p.id);
+    // التخزين مفهرس بمعرّف المستخدم: library/progress = [userId][profileId]، addons = [userId]
     db.users = db.users.filter((u) => u.id !== user.id);
     db.profiles = db.profiles.filter((p) => p.userId !== user.id);
-    for (const pid of profileIds) {
-      delete db.library[pid];
-      delete db.progress[pid];
-      delete db.addons[pid];
+    delete db.library[user.id];
+    delete db.progress[user.id];
+    delete db.addons[user.id];
+    for (const [code, room] of partyRooms) {
+      if (room.hostId === user.id) partyRooms.delete(code);
     }
     saveDb();
     return send(res, 200, { ok: true, deleted: true });
@@ -245,12 +307,8 @@ async function handle(req, res) {
     }
     let manifest;
     try { manifest = new URL(manifestUrl); } catch { return fail(res, 400, 'رابط الإضافة غير صحيح.'); }
-    const host = manifest.hostname.toLowerCase();
-    const privateHost = host === 'localhost' || host.endsWith('.local') ||
-      /^(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.|0\.)/.test(host) || host === '::1';
-    if (manifest.protocol !== 'https:' || privateHost) {
-      return fail(res, 400, 'الإضافات عبر HTTPS عام فقط.');
-    }
+    try { await assertPublicHttpsUrl(manifest); }
+    catch { return fail(res, 400, 'الإضافات عبر HTTPS عام فقط.'); }
     const base = manifestUrl.replace(/\/manifest\.json$/, '');
     const target = `${base}/${resource}/${type}/${encodeURIComponent(itemId)}.json`;
     const cacheKey = target;
@@ -259,9 +317,7 @@ async function handle(req, res) {
       return send(res, 200, { ...cached.data, _cache: 'hit' });
     }
     try {
-      const upstream = await fetch(target, { signal: AbortSignal.timeout(8000) });
-      if (!upstream.ok) return fail(res, 502, 'الإضافة لم تستجب بنجاح.');
-      const data = await upstream.json();
+      const data = await fetchAddonJson(target);
       addonCache.set(cacheKey, { at: Date.now(), data });
       if (addonCache.size > 500) addonCache.delete(addonCache.keys().next().value);
       return send(res, 200, { ...data, _cache: 'miss' });
@@ -280,6 +336,65 @@ async function handle(req, res) {
       '/tmdb/series': '/tv/popular',
       '/tmdb/top': '/movie/top_rated',
     };
+    if (pathname === '/tmdb/season' || pathname === '/tmdb/details') {
+      const tmdbId = (url.searchParams.get('id') || '').replace(/[^0-9]/g, '');
+      if (!tmdbId) return fail(res, 400, 'معرّف العمل ناقص.');
+      const isSeason = pathname === '/tmdb/season';
+      const seasonNumber = Math.max(0, parseInt(url.searchParams.get('season') || '1', 10) || 0);
+      const type = url.searchParams.get('type') === 'movie' ? 'movie' : 'tv';
+      const tmdbTarget = isSeason
+        ? `https://api.themoviedb.org/3/tv/${tmdbId}/season/${seasonNumber}?language=ar-SA`
+        : `https://api.themoviedb.org/3/${type}/${tmdbId}?language=ar-SA`;
+      const cachedDetail = addonCache.get(tmdbTarget);
+      if (cachedDetail && Date.now() - cachedDetail.at < 30 * 60 * 1000) {
+        return send(res, 200, { ...cachedDetail.data, _cache: 'hit' });
+      }
+      try {
+        const upstream = await fetch(tmdbTarget, {
+          headers: { Authorization: `Bearer ${token}`, accept: 'application/json' },
+          signal: AbortSignal.timeout(10000),
+        });
+        if (!upstream.ok) return fail(res, 502, 'TMDB لم يستجب بنجاح.');
+        const data = await upstream.json();
+        const payload = isSeason
+          ? {
+              season: data.season_number ?? seasonNumber,
+              episodes: (data.episodes || []).map((e) => ({
+                number: e.episode_number,
+                title: e.name || '',
+                airDate: e.air_date || null,
+                runtime: e.runtime ?? null,
+                overview: e.overview || '',
+                rating: Math.round((e.vote_average || 0) * 10) / 10,
+                still: e.still_path ? `https://image.tmdb.org/t/p/w500${e.still_path}` : null,
+              })),
+            }
+          : {
+              id: `tmdb:${type}:${data.id}`,
+              title: data.title || data.name || '',
+              kind: type === 'tv' ? 'مسلسل' : 'فيلم',
+              year: Number((data.release_date || data.first_air_date || '0').slice(0, 4)) || 0,
+              rating: Math.round((data.vote_average || 0) * 10) / 10,
+              synopsis: data.overview || '',
+              runtime: data.runtime ?? (Array.isArray(data.episode_run_time) ? data.episode_run_time[0] ?? null : null),
+              genres: (data.genres || []).map((g) => g.name),
+              seasons: data.number_of_seasons ?? null,
+              episodes: data.number_of_episodes ?? null,
+              seasonList: (data.seasons || []).map((season) => ({
+                number: season.season_number,
+                name: season.name || '',
+                episodeCount: season.episode_count ?? null,
+                airDate: season.air_date || null,
+              })),
+              poster: data.poster_path ? `https://image.tmdb.org/t/p/w500${data.poster_path}` : null,
+              backdrop: data.backdrop_path ? `https://image.tmdb.org/t/p/w1280${data.backdrop_path}` : null,
+            };
+        addonCache.set(tmdbTarget, { at: Date.now(), data: payload });
+        return send(res, 200, { ...payload, _cache: 'miss' });
+      } catch {
+        return fail(res, 502, 'تعذر الوصول إلى TMDB.');
+      }
+    }
     if (pathname === '/tmdb/imdb') {
       const type = url.searchParams.get('type') === 'tv' ? 'tv' : 'movie';
       const id = (url.searchParams.get('id') || '').replace(/[^0-9]/g, '');

@@ -1,4 +1,17 @@
+# Kovza — مطابق للنشر الحي: التطبيق يستخدم https://<domain>/api/...
+# الباك-إند نفسه مساراته من الجذر (/health, /tmdb/..., /auth/...)
+# لذا handle_path يجرّد بادئة /api قبل التمرير.
 {$DOMAIN} {
-	reverse_proxy backend:8080
 	encode gzip
+
+	handle_path /api/* {
+		reverse_proxy backend:8080
+	}
+
+	# صفحة الهبوط الثابتة (landing/index.html + thmanyah.otf + emblem.png)
+	# في نشر Docker ضع ملفاتها في مجلد landing/ بجانب docker-compose.yml
+	handle {
+		root * /srv/landing
+		file_server
+	}
 }

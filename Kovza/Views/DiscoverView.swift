@@ -1,15 +1,15 @@
 import SwiftUI
 
 struct DiscoverView: View {
+    @EnvironmentObject private var catalog: CatalogStore
+    @EnvironmentObject private var auth: AuthStore
     @State private var query = ""
-    @State private var genre = "الكل"
     @State private var selected: MediaItem?
+    @State private var searchResults: [MediaItem] = []
+    @State private var searching = false
 
     private var results: [MediaItem] {
-        SampleData.items.filter { item in
-            (genre == "الكل" || item.genres.contains(genre)) &&
-            (query.isEmpty || item.title.contains(query))
-        }
+        query.trimmingCharacters(in: .whitespaces).isEmpty ? catalog.allItems : searchResults
     }
 
     var body: some View {
@@ -28,36 +28,8 @@ struct DiscoverView: View {
                     .padding(14)
                     .background(Color.kovzaPlaster, in: RoundedRectangle(cornerRadius: 14))
 
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 10) {
-                            ForEach(SampleData.genres, id: \.self) { g in
-                                Button(g) { genre = g }
-                                    .kovzaFont(15)
-                                    .padding(.horizontal, 18).padding(.vertical, 9)
-                                    .background(genre == g ? Color.kovzaAmber : Color.kovzaPlaster,
-                                                in: Capsule())
-                                    .foregroundStyle(genre == g ? Color.kovzaObsidian : Color.kovzaSilver)
-                            }
-                        }
-                    }
-
-                    VStack(alignment: .leading, spacing: 12) {
-                        SectionTitle(title: "تقويم الإصدارات")
-                        ForEach(SampleData.items.filter { $0.kind == "مسلسل" }) { show in
-                            HStack {
-                                Image(systemName: "calendar").foregroundStyle(Color.kovzaAmber)
-                                Text(show.title).kovzaFont(16)
-                                Spacer()
-                                Text("حلقة جديدة قريبًا").kovzaFont(13)
-                                    .foregroundStyle(Color.kovzaSlate)
-                            }
-                            .padding(14)
-                            .background(Color.kovzaPlaster, in: RoundedRectangle(cornerRadius: 14))
-                        }
-                    }
-
                     if results.isEmpty {
-                        Text("لا نتائج هنا. جرّب كلمة أخرى.")
+                        Text(searching ? "جارٍ البحث…" : "لا نتائج هنا. جرّب كلمة أخرى.")
                             .kovzaFont(16).foregroundStyle(Color.kovzaSlate)
                             .padding(.top, 40)
                             .frame(maxWidth: .infinity)
@@ -77,6 +49,16 @@ struct DiscoverView: View {
             .kovzaScreen()
             .toolbar(.hidden, for: .navigationBar)
             .sheet(item: $selected) { DetailView(item: $0) }
+            .task(id: query) {
+                let trimmed = query.trimmingCharacters(in: .whitespaces)
+                guard !trimmed.isEmpty else { searchResults = []; return }
+                try? await Task.sleep(nanoseconds: 400_000_000)
+                guard !Task.isCancelled else { return }
+                searching = true
+                searchResults = await catalog.search(trimmed, backendURL: auth.backendURL)
+                searching = false
+            }
+            .task { if !catalog.isLoaded { await catalog.load(backendURL: auth.backendURL) } }
         }
     }
 }

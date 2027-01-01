@@ -1,6 +1,6 @@
 import SwiftUI
 
-struct MediaItem: Identifiable, Hashable {
+struct MediaItem: Identifiable, Hashable, Codable {
     let id: String
     let title: String
     let kind: String          // فيلم / مسلسل
@@ -93,6 +93,8 @@ final class LibraryStore: ObservableObject {
     @Published private(set) var watchlist: Set<String> = []
     @Published private(set) var progress: [String: WatchProgress] = [:]
     @Published private(set) var watched: Set<String> = []
+    /// نسخ بيانات الأعمال المحفوظة، حتى تظهر في مكتبتي ولو لم تكن في الكتالوج الحالي.
+    @Published private(set) var savedItems: [String: MediaItem] = [:]
 
     private let defaults = UserDefaults.standard
     private let watchlistKey = "kovza.watchlist"
@@ -102,6 +104,10 @@ final class LibraryStore: ObservableObject {
     init() {
         watchlist = Set(defaults.stringArray(forKey: watchlistKey) ?? [])
         watched = Set(defaults.stringArray(forKey: watchedKey) ?? [])
+        if let data = defaults.data(forKey: "kovza.savedItems"),
+           let decoded = try? JSONDecoder().decode([String: MediaItem].self, from: data) {
+            savedItems = decoded
+        }
         if let data = defaults.data(forKey: progressKey),
            let decoded = try? JSONDecoder().decode([String: WatchProgress].self, from: data) {
             progress = decoded
@@ -109,9 +115,73 @@ final class LibraryStore: ObservableObject {
     }
 
     func toggle(_ item: MediaItem) {
-        if watchlist.contains(item.id) { watchlist.remove(item.id) }
-        else { watchlist.insert(item.id) }
+        if watchlist.contains(item.id) {
+            watchlist.remove(item.id)
+            savedItems[item.id] = nil
+        } else {
+            watchlist.insert(item.id)
+            savedItems[item.id] = item
+        }
         defaults.set(Array(watchlist), forKey: watchlistKey)
+        if let data = try? JSONEncoder().encode(savedItems) {
+            defaults.set(data, forKey: "kovza.savedItems")
+        }
+        Task { await syncToServer() }
+    }
+
+    /// مزامنة المكتبة والتقدم مع الخادم للبروفايل النشط.
+    func syncToServer() async {
+        guard let token = Keychain.read("kovza.token"),
+              let profileId = defaults.string(forKey: "kovza.activeProfileId"),
+              let base = URL(string: defaults.string(forKey: "kovza.backendURL") ?? "https://kovza.dayyifna.live/api")
+        else { return }
+        func put(_ path: String, _ body: [String: Any]) async {
+            var request = URLRequest(url: base.appendingPathComponent(path))
+            request.httpMethod = "PUT"
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            request.httpBody = try? JSONSerialization.data(withJSONObject: body)
+            _ = try? await URLSession.shared.data(for: request)
+        }
+        await put("/library", ["profileId": profileId, "items": Array(watchlist)])
+        await put("/progress", ["profileId": profileId, "progress": progress.values.map {
+            ["itemId": $0.itemId, "episodeId": $0.episodeId as Any,
+             "positionSeconds": $0.positionSeconds, "durationSeconds": $0.durationSeconds,
+             "completed": $0.completed]
+        }])
+    }
+
+    /// جلب المكتبة والتقدم من الخادم ودمجهما محليًا.
+    func pullFromServer() async {
+        guard let token = Keychain.read("kovza.token"),
+              let profileId = defaults.string(forKey: "kovza.activeProfileId"),
+              let base = URL(string: defaults.string(forKey: "kovza.backendURL") ?? "https://kovza.dayyifna.live/api")
+        else { return }
+        func get(_ path: String) async -> [String: Any]? {
+            var request = URLRequest(url: URL(string: "\(base.absoluteString)\(path)?profileId=\(profileId)")!)
+            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            guard let (data, _) = try? await URLSession.shared.data(for: request) else { return nil }
+            return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        }
+        if let library = await get("/library"), let items = library["items"] as? [String] {
+            watchlist.formUnion(items)
+            defaults.set(Array(watchlist), forKey: watchlistKey)
+        }
+        if let remote = await get("/progress"), let records = remote["progress"] as? [[String: Any]] {
+            for record in records {
+                guard let itemId = record["itemId"] as? String else { continue }
+                var entry = WatchProgress(
+                    itemId: itemId,
+                    episodeId: record["episodeId"] as? String,
+                    positionSeconds: (record["positionSeconds"] as? NSNumber)?.doubleValue ?? 0,
+                    durationSeconds: (record["durationSeconds"] as? NSNumber)?.doubleValue ?? 0,
+                    updatedAt: Date())
+                entry.completed = (record["completed"] as? Bool) ?? (entry.percent >= 0.95)
+                if let local = progress[entry.key], local.updatedAt > entry.updatedAt { continue }
+                progress[entry.key] = entry
+            }
+            persistProgress()
+        }
     }
 
     func progress(for item: MediaItem, episodeId: String? = nil) -> WatchProgress? {
@@ -126,8 +196,10 @@ final class LibraryStore: ObservableObject {
                                   updatedAt: Date())
         entry.completed = entry.percent >= 0.95
         progress[entry.key] = entry
+        savedItems[item.id] = item
         if entry.completed { watched.insert(entry.key) }
         persistProgress()
+        Task { await syncToServer() }
     }
 
     func markWatched(_ item: MediaItem, episodeId: String? = nil, watched isWatched: Bool = true) {

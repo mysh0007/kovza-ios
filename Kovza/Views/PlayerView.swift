@@ -21,9 +21,11 @@ struct PlayerView: View {
     @State private var subtitleSize: Double = 19
     private let timer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
+    @State private var realDuration: Double = 0
     private var duration: Double {
-        if let episode { return Double(episode.durationMinutes * 60) }
-        return 100 * 60
+        if realDuration > 0 { return realDuration }
+        if let episode, episode.durationMinutes > 0 { return Double(episode.durationMinutes * 60) }
+        return 0
     }
     private var progress: Double { duration > 0 ? position / duration : 0 }
 
@@ -95,7 +97,7 @@ struct PlayerView: View {
                     VStack(spacing: 16) {
                         Slider(value: Binding(
                             get: { progress },
-                            set: { position = $0 * duration; save() }
+                            set: { position = $0 * duration; player?.seek(to: CMTime(seconds: position, preferredTimescale: 600)); save() }
                         ), in: 0...1)
                         .tint(Color.kovzaAmber)
 
@@ -162,7 +164,16 @@ struct PlayerView: View {
             if let player {
                 position = player.currentTime().seconds
             } else {
-                position = min(position + 1, duration)
+                if let player {
+                                let current = player.currentTime().seconds
+                                if current.isFinite { position = current }
+                                if let itemDuration = player.currentItem?.duration.seconds,
+                                   itemDuration.isFinite, itemDuration > 0 {
+                                    realDuration = itemDuration
+                                }
+                            } else {
+                                position = min(position + 1, max(duration, position + 1))
+                            }
             }
             if Int(position) % 5 == 0 { save() }
             if position >= duration {

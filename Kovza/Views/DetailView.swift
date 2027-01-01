@@ -12,7 +12,7 @@ struct DetailView: View {
     @State private var loadingSources = false
     @State private var chosenSource: StreamSource?
 
-    private var episodes: [Episode] { SampleData.episodes(for: item) }
+    @State private var episodes: [Episode] = []
 
     var body: some View {
         ScrollView(showsIndicators: false) {
@@ -102,7 +102,12 @@ struct DetailView: View {
                     ForEach(episodes) { episode in
                         Button {
                             selectedEpisode = episode
-                            showPlayer = true
+                            Task {
+                                loadingSources = true
+                                sources = await addonClient.streams(for: item, episode: episode)
+                                loadingSources = false
+                                showPlayer = true
+                            }
                         } label: {
                             HStack(spacing: 14) {
                                 Text("\(episode.number)")
@@ -184,10 +189,29 @@ struct DetailView: View {
             loadingSources = true
             sources = await addonClient.streams(for: item)
             loadingSources = false
+            if item.kind == "مسلسل" { await loadEpisodes() }
         }
         .fullScreenCover(isPresented: $showPlayer) {
             PlayerView(item: item, episode: selectedEpisode,
                        sourceURL: chosenSource?.url ?? sources.first?.url)
+        }
+    }
+
+    /// حلقات حقيقية من TMDB عبر الباك-إند، لا أسماء مولّدة.
+    private func loadEpisodes() async {
+        let parts = item.id.split(separator: ":")
+        guard parts.count == 3, parts[0] == "tmdb",
+              let url = URL(string: "https://kovza.dayyifna.live/api/tmdb/season?id=\(parts[2])&season=1"),
+              let (data, _) = try? await URLSession.shared.data(from: url),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let list = json["episodes"] as? [[String: Any]] else { return }
+        episodes = list.compactMap { entry in
+            guard let number = (entry["number"] as? NSNumber)?.intValue else { return nil }
+            return Episode(
+                id: "s1e\(number)", season: 1, number: number,
+                title: (entry["title"] as? String) ?? "الحلقة \(number)",
+                durationMinutes: (entry["runtime"] as? NSNumber)?.intValue ?? 0,
+                airDate: (entry["airDate"] as? String) ?? "")
         }
     }
 

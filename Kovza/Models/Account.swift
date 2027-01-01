@@ -46,7 +46,11 @@ struct StreamSource: Identifiable, Hashable {
     let quality: String     // 4K / 1080p / HDR
     let detail: String
     let url: URL?
-    var downloadable: Bool { url != nil }
+    var downloadable: Bool {
+        guard let url else { return false }
+        // HLS (m3u8) لا يُنزَّل كملف واحد؛ التنزيل للملفات المباشرة فقط.
+        return !url.path.lowercased().hasSuffix(".m3u8")
+    }
 }
 
 extension StreamSource {
@@ -80,7 +84,7 @@ struct SubtitleCue: Identifiable, Hashable {
 enum SubtitleParser {
     static func parseSRT(_ content: String) -> [SubtitleCue] {
         var cues: [SubtitleCue] = []
-        for block in content.components(separatedBy: "\n\n") {
+        for block in content.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n").components(separatedBy: "\n\n") {
             let lines = block.components(separatedBy: .newlines)
                 .filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
             guard lines.count >= 2,

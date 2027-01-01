@@ -2,10 +2,13 @@ import SwiftUI
 
 struct LibraryView: View {
     @EnvironmentObject private var library: LibraryStore
+    @EnvironmentObject private var catalog: CatalogStore
     @State private var selected: MediaItem?
 
     private var saved: [MediaItem] {
-        SampleData.items.filter { library.watchlist.contains($0.id) }
+        library.watchlist.compactMap { id in
+            library.savedItems[id] ?? catalog.allItems.first { $0.id == id }
+        }
     }
 
     var body: some View {
@@ -40,6 +43,7 @@ struct LibraryView: View {
             .kovzaScreen()
             .toolbar(.hidden, for: .navigationBar)
             .sheet(item: $selected) { DetailView(item: $0) }
+            .task { await library.pullFromServer() }
         }
     }
 }

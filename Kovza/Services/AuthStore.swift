@@ -8,7 +8,9 @@ import Security
 final class AuthStore: ObservableObject {
     @Published private(set) var user: KovzaUser?
     @Published private(set) var profiles: [KovzaProfile] = []
-    @Published var activeProfile: KovzaProfile?
+    @Published var activeProfile: KovzaProfile? {
+        didSet { defaults.set(activeProfile?.id, forKey: "kovza.activeProfileId") }
+    }
     @Published var errorMessage: String?
 
     private struct StoredAccount: Codable {
@@ -66,29 +68,74 @@ final class AuthStore: ObservableObject {
 
     func login(email: String, password: String) {
         let cleanEmail = email.trimmingCharacters(in: .whitespaces).lowercased()
-        guard let account = loadAccounts().first(where: { $0.user.email == cleanEmail }),
-              account.passwordHash == hash(password, salt: account.salt) else {
+        if let account = loadAccounts().first(where: { $0.user.email == cleanEmail }),
+           account.passwordHash == hash(password, salt: account.salt) {
+            startSession(account)
+            Task { await syncAuth(path: "/auth/login", name: nil, email: cleanEmail, password: password) }
+            return
+        }
+        // جهاز جديد: الدخول من الخادم ثم إنشاء نسخة محلية للجلسة.
+        Task { await loginFromServer(email: cleanEmail, password: password) }
+    }
+
+    private func loginFromServer(email: String, password: String) async {
+        guard let base = URL(string: backendURL) else { return }
+        var request = URLRequest(url: base.appendingPathComponent("/auth/login"))
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try? JSONSerialization.data(withJSONObject: ["email": email, "password": password])
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              (200...299).contains((response as? HTTPURLResponse)?.statusCode ?? 0),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let token = json["token"] as? String,
+              let serverUser = json["user"] as? [String: Any],
+              let userId = serverUser["id"] as? String else {
             errorMessage = "البريد أو كلمة السر غير صحيحة."
             return
         }
+        Keychain.save(token, for: "kovza.token")
+        let salt = UUID().uuidString
+        let account = StoredAccount(
+            user: KovzaUser(id: userId, name: (serverUser["name"] as? String) ?? email, email: email),
+            salt: salt,
+            passwordHash: hash(password, salt: salt),
+            profiles: Self.parseProfiles(json["profiles"]) ?? []
+        )
+        var accounts = loadAccounts().filter { $0.user.email != email }
+        accounts.append(account)
+        saveAccounts(accounts)
         startSession(account)
-        Task { await syncAuth(path: "/auth/login", name: nil, email: cleanEmail, password: password) }
     }
 
-    func deleteAccount() {
-        if let user {
-            saveAccounts(loadAccounts().filter { $0.user.id != user.id })
+    static func parseProfiles(_ value: Any?) -> [KovzaProfile]? {
+        guard let list = value as? [[String: Any]] else { return nil }
+        return list.compactMap { entry in
+            guard let id = entry["id"] as? String, let name = entry["name"] as? String else { return nil }
+            return KovzaProfile(id: id, name: name,
+                                colorHex: (entry["color"] as? String) ?? "#E5A95C",
+                                isKids: (entry["isKids"] as? Bool) ?? false)
         }
+    }
+
+    /// حذف نهائي: لا تسجيل خروج ولا حذف محلي إلا بعد تأكيد الخادم،
+    /// حتى لا تختفي الجلسة وتبقى البيانات على الخادم.
+    func deleteAccount() {
         Task {
-            if let base = URL(string: backendURL), !backendURL.isEmpty,
-               let token = Keychain.read("kovza.token") {
+            if let token = Keychain.read("kovza.token"), let base = URL(string: backendURL) {
                 var request = URLRequest(url: base.appendingPathComponent("/me"))
                 request.httpMethod = "DELETE"
                 request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-                _ = try? await URLSession.shared.data(for: request)
+                guard let (_, response) = try? await URLSession.shared.data(for: request),
+                      (200...299).contains((response as? HTTPURLResponse)?.statusCode ?? 0) else {
+                    errorMessage = "تعذر حذف الحساب من الخادم. لم يُحذف شيء، حاول مجددًا."
+                    return
+                }
             }
+            if let user {
+                saveAccounts(loadAccounts().filter { $0.user.id != user.id })
+            }
+            logout()
         }
-        logout()
     }
 
     func logout() {
@@ -103,15 +150,18 @@ final class AuthStore: ObservableObject {
         guard profiles.count < 5 else { errorMessage = "الحد الأقصى خمسة بروفايلات."; return }
         let clean = name.trimmingCharacters(in: .whitespaces)
         guard !clean.isEmpty else { return }
-        profiles.append(KovzaProfile(id: UUID().uuidString, name: clean,
-                                     colorHex: colorHex, isKids: isKids))
+        let profile = KovzaProfile(id: UUID().uuidString, name: clean,
+                                   colorHex: colorHex, isKids: isKids)
+        profiles.append(profile)
         persistProfiles()
+        Task { await createProfileOnServer(profile) }
     }
 
     func deleteProfile(_ profile: KovzaProfile) {
         profiles.removeAll { $0.id == profile.id }
         if activeProfile?.id == profile.id { activeProfile = nil }
         persistProfiles()
+        Task { await deleteProfileOnServer(profile) }
     }
 
     // MARK: - داخلي
@@ -131,7 +181,6 @@ final class AuthStore: ObservableObject {
             accounts[i].profiles = profiles
             saveAccounts(accounts)
         }
-        Task { await syncProfiles() }
     }
 
     private func hash(_ password: String, salt: String) -> String {
@@ -163,10 +212,48 @@ final class AuthStore: ObservableObject {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try? JSONSerialization.data(withJSONObject: body)
         guard let (data, response) = try? await URLSession.shared.data(for: request),
-              (response as? HTTPURLResponse)?.statusCode == 200,
+              (200...299).contains((response as? HTTPURLResponse)?.statusCode ?? 0),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let token = json["token"] as? String else { return }
         Keychain.save(token, for: "kovza.token")
+        if let serverProfiles = Self.parseProfiles(json["profiles"]), !serverProfiles.isEmpty {
+            profiles = serverProfiles
+            if let user {
+                var accounts = loadAccounts()
+                if let i = accounts.firstIndex(where: { $0.user.id == user.id }) {
+                    accounts[i].profiles = serverProfiles
+                    saveAccounts(accounts)
+                }
+            }
+        }
+    }
+
+    private func createProfileOnServer(_ profile: KovzaProfile) async {
+        guard let base = URL(string: backendURL),
+              let token = Keychain.read("kovza.token") else { return }
+        var request = URLRequest(url: base.appendingPathComponent("/profiles"))
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.httpBody = try? JSONSerialization.data(withJSONObject: [
+            "name": profile.name, "color": profile.colorHex, "isKids": profile.isKids,
+        ])
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              (200...299).contains((response as? HTTPURLResponse)?.statusCode ?? 0),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let created = Self.parseProfiles([json["profile"] as Any].compactMap { $0 as? [String: Any] })?.first,
+              let index = profiles.firstIndex(where: { $0.id == profile.id }) else { return }
+        profiles[index] = created
+        persistProfiles()
+    }
+
+    private func deleteProfileOnServer(_ profile: KovzaProfile) async {
+        guard let base = URL(string: backendURL),
+              let token = Keychain.read("kovza.token") else { return }
+        var request = URLRequest(url: base.appendingPathComponent("/profiles/\(profile.id)"))
+        request.httpMethod = "DELETE"
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        _ = try? await URLSession.shared.data(for: request)
     }
 
     private func syncProfiles() async {

@@ -85,8 +85,9 @@ final class AddonClient: ObservableObject {
     }
 
     /// جلب مصادر تشغيل عمل من الإضافات المثبتة: /stream/{type}/{imdbId}.json
-    func streams(for item: MediaItem) async -> [StreamSource] {
-        guard let imdbId = await imdbId(for: item) else { return [] }
+    func streams(for item: MediaItem, episode: Episode? = nil) async -> [StreamSource] {
+        guard let baseImdbId = await imdbId(for: item) else { return [] }
+        let imdbId = episode.map { "\(baseImdbId):\($0.season):\($0.number)" } ?? baseImdbId
         var results: [StreamSource] = []
         for addon in installed where addon.enabled {
             let base = addon.manifestURL.replacingOccurrences(of: "/manifest.json", with: "")

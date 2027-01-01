@@ -26,6 +26,17 @@ final class CatalogStore: ObservableObject {
         trending = await t; movies = await m; series = await s
     }
 
+    var allItems: [MediaItem] {
+        var seen = Set<String>()
+        return (trending + movies + series).filter { seen.insert($0.id).inserted }
+    }
+
+    func search(_ query: String, backendURL: String) async -> [MediaItem] {
+        let base = backendURL.isEmpty ? "https://kovza.dayyifna.live/api" : backendURL
+        let encoded = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? query
+        return await fetch("\(base)/tmdb/search?q=\(encoded)")
+    }
+
     private func fetch(_ urlString: String) async -> [MediaItem] {
         guard let url = URL(string: urlString) else { return [] }
         var request = URLRequest(url: url)
