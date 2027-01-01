@@ -423,11 +423,11 @@ struct PartyRoomsView: View {
                 if (response as? HTTPURLResponse)?.statusCode == 404 {
                     do {
                         _ = try await request("GET", route: "/party/\(code)")
-                        await markRealtimeUnavailable()
+                        markRealtimeUnavailable()
                     } catch let error as PartyRequestError where error.statusCode == 404 {
-                        await clearClosedRoom(code: code)
+                        clearClosedRoom(code: code)
                     } catch {
-                        await markRoomCheckUnavailable()
+                        markRoomCheckUnavailable()
                     }
                     return
                 }
@@ -733,7 +733,7 @@ struct PartyMediaSearchView: View {
                                 .frame(maxWidth: .infinity).padding(.top, 18)
                         } else if episodes.isEmpty {
                             ContentUnavailableView("ما حصلت حلقات لهذا الموسم", systemImage: "tv",
-                                                   description: Text(episodeMessage ?? "جرّب موسمًا آخر أو حدّث بيانات المسلسل.").kovzaFont(13))
+                                                   description: Text(episodeMessage ?? "جرّب موسمًا آخر أو حدّث بيانات المسلسل."))
                         } else {
                             ScrollView {
                                 LazyVStack(spacing: 9) {
