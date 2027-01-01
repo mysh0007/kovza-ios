@@ -34,22 +34,82 @@ struct AddonsView: View {
                         if let error = addonClient.errorMessage {
                             Text(error).kovzaFont(13).foregroundStyle(Color.kovzaGold)
                         }
-                        ForEach(addonClient.installed) { addon in
+                        if !addonClient.installed.isEmpty {
                             HStack {
-                                Image(systemName: "puzzlepiece.extension")
-                                    .foregroundStyle(Color.kovzaAmber)
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(addon.name).kovzaFont(16)
-                                    Text(addon.manifestURL).font(.system(size: 11))
-                                        .foregroundStyle(Color.kovzaSlate).lineLimit(1)
-                                }
+                                SectionTitle(title: "إضافاتي")
                                 Spacer()
-                                Button(role: .destructive) { addonClient.remove(addon) } label: {
-                                    Image(systemName: "trash").foregroundStyle(Color.kovzaGold)
+                                Button {
+                                    Task { await addonClient.updateAll() }
+                                } label: {
+                                    Label("تحديث الكل", systemImage: "arrow.triangle.2.circlepath")
+                                        .kovzaFont(14).foregroundStyle(Color.kovzaAmber)
+                                }
+                            }
+                        }
+                        ForEach(addonClient.installed) { addon in
+                            VStack(alignment: .leading, spacing: 12) {
+                                HStack(spacing: 12) {
+                                    Image(systemName: "puzzlepiece.extension")
+                                        .font(.system(size: 20))
+                                        .foregroundStyle(addon.enabled ? Color.kovzaAmber : Color.kovzaSlate)
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(addon.name).kovzaFont(17)
+                                        Text([addon.version.map { "إصدار \($0)" },
+                                              addon.resources.isEmpty ? nil : addon.resources.joined(separator: " · ")]
+                                            .compactMap { $0 }.joined(separator: " · "))
+                                            .kovzaFont(13).foregroundStyle(Color.kovzaSlate)
+                                        if let description = addon.description, !description.isEmpty {
+                                            Text(description).kovzaFont(13)
+                                                .foregroundStyle(Color.kovzaSlate).lineLimit(2)
+                                        }
+                                    }
+                                    Spacer()
+                                    Toggle("", isOn: Binding(
+                                        get: { addon.enabled },
+                                        set: { addonClient.setEnabled(addon, $0) }
+                                    ))
+                                    .labelsHidden().tint(Color.kovzaAmber)
+                                }
+                                HStack(spacing: 10) {
+                                    if let configure = addonClient.configureURL(for: addon) {
+                                        Link(destination: configure) {
+                                            Label("إعداد", systemImage: "slider.horizontal.3")
+                                                .kovzaFont(14)
+                                                .padding(.horizontal, 14).padding(.vertical, 9)
+                                                .background(Color.kovzaObsidian, in: Capsule())
+                                                .foregroundStyle(Color.kovzaSilver)
+                                        }
+                                    }
+                                    Button {
+                                        Task { await addonClient.update(addon) }
+                                    } label: {
+                                        Label("تحديث", systemImage: "arrow.triangle.2.circlepath")
+                                            .kovzaFont(14)
+                                            .padding(.horizontal, 14).padding(.vertical, 9)
+                                            .background(Color.kovzaObsidian, in: Capsule())
+                                            .foregroundStyle(Color.kovzaSilver)
+                                    }
+                                    Button { addonClient.move(addon, up: true) } label: {
+                                        Image(systemName: "chevron.up")
+                                            .padding(9)
+                                            .background(Color.kovzaObsidian, in: Circle())
+                                            .foregroundStyle(Color.kovzaSilver)
+                                    }
+                                    Button { addonClient.move(addon, up: false) } label: {
+                                        Image(systemName: "chevron.down")
+                                            .padding(9)
+                                            .background(Color.kovzaObsidian, in: Circle())
+                                            .foregroundStyle(Color.kovzaSilver)
+                                    }
+                                    Spacer()
+                                    Button(role: .destructive) { addonClient.remove(addon) } label: {
+                                        Image(systemName: "trash").foregroundStyle(Color.kovzaGold)
+                                    }
                                 }
                             }
                             .padding(16)
                             .background(Color.kovzaPlaster, in: RoundedRectangle(cornerRadius: 16))
+                            .opacity(addon.enabled ? 1 : 0.55)
                         }
                     }
 

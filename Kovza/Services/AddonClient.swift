@@ -9,6 +9,9 @@ struct InstalledAddon: Identifiable, Codable, Hashable {
     var name: String
     var manifestURL: String
     var resources: [String]
+    var enabled: Bool = true
+    var version: String? = nil
+    var description: String? = nil
 }
 
 @MainActor
@@ -50,7 +53,10 @@ final class AddonClient: ObservableObject {
                 id: addonId,
                 name: addonName,
                 manifestURL: trimmed,
-                resources: resources
+                resources: resources,
+                enabled: true,
+                version: json["version"] as? String,
+                description: json["description"] as? String
             )
             installed.removeAll { $0.id == addon.id }
             installed.append(addon)
@@ -82,7 +88,7 @@ final class AddonClient: ObservableObject {
     func streams(for item: MediaItem) async -> [StreamSource] {
         guard let imdbId = await imdbId(for: item) else { return [] }
         var results: [StreamSource] = []
-        for addon in installed {
+        for addon in installed where addon.enabled {
             let base = addon.manifestURL.replacingOccurrences(of: "/manifest.json", with: "")
             let type = item.kind == "مسلسل" ? "series" : "movie"
             guard let url = URL(string: "\(base)/stream/\(type)/\(imdbId).json") else { continue }
@@ -108,7 +114,7 @@ final class AddonClient: ObservableObject {
     /// ترجمات من الإضافات المثبتة: /subtitles/{type}/{id}.json
     func subtitles(for item: MediaItem) async -> [SubtitleTrack] {
         var results: [SubtitleTrack] = []
-        for addon in installed {
+        for addon in installed where addon.enabled {
             let base = addon.manifestURL.replacingOccurrences(of: "/manifest.json", with: "")
             let type = item.kind == "مسلسل" ? "series" : "movie"
             guard let imdbId = await imdbId(for: item),
@@ -126,6 +132,56 @@ final class AddonClient: ObservableObject {
             }
         }
         return results
+    }
+
+    /// تفعيل أو تعطيل إضافة دون حذفها؛ المعطّلة لا تُطلب مصادرها.
+    func setEnabled(_ addon: InstalledAddon, _ enabled: Bool) {
+        guard let index = installed.firstIndex(where: { $0.id == addon.id }) else { return }
+        installed[index].enabled = enabled
+        persist()
+    }
+
+    /// تحديث إضافة: إعادة قراءة manifest من رابطها وتجديد الاسم والإصدار والموارد.
+    func update(_ addon: InstalledAddon) async {
+        guard let url = URL(string: addon.manifestURL) else { return }
+        do {
+            let (data, _) = try await URLSession.shared.data(from: url)
+            let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
+            guard let index = installed.firstIndex(where: { $0.id == addon.id }) else { return }
+            if let name = json["name"] as? String { installed[index].name = name }
+            installed[index].version = json["version"] as? String
+            installed[index].description = json["description"] as? String
+            let rawResources = json["resources"] as? [Any] ?? []
+            installed[index].resources = rawResources.compactMap { entry -> String? in
+                if let name = entry as? String { return name }
+                if let object = entry as? [String: Any] { return object["name"] as? String }
+                return nil
+            }
+            persist()
+            errorMessage = nil
+        } catch {
+            errorMessage = "تعذر تحديث \(addon.name)."
+        }
+    }
+
+    /// تحديث كل الإضافات المثبتة دفعة واحدة.
+    func updateAll() async {
+        for addon in installed { await update(addon) }
+    }
+
+    /// ترتيب الإضافات؛ الأعلى أولوية في ترتيب المصادر.
+    func move(_ addon: InstalledAddon, up: Bool) {
+        guard let index = installed.firstIndex(where: { $0.id == addon.id }) else { return }
+        let target = up ? index - 1 : index + 1
+        guard installed.indices.contains(target) else { return }
+        installed.swapAt(index, target)
+        persist()
+    }
+
+    /// رابط صفحة إعداد الإضافة إن وفرتها.
+    func configureURL(for addon: InstalledAddon) -> URL? {
+        let base = addon.manifestURL.replacingOccurrences(of: "/manifest.json", with: "")
+        return URL(string: "\(base)/configure")
     }
 
     private func persist() {
