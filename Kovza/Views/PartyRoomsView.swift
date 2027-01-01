@@ -738,28 +738,10 @@ struct PartyMediaSearchView: View {
                             ScrollView {
                                 LazyVStack(spacing: 9) {
                                     ForEach(episodes) { episode in
-                                        let airDate = episode.airDate.isEmpty ? nil : episode.airDate
-                                        let duration = episode.durationMinutes > 0 ? "\(episode.durationMinutes) دقيقة" : nil
-                                        let episodeDetails = [airDate, duration].compactMap { $0 }.joined(separator: " · ")
-                                        Button {
+                                        PartyEpisodeRow(episode: episode) {
                                             dismiss()
                                             onSelect(selectedSeries, episode)
-                                        } label: {
-                                            HStack(spacing: 12) {
-                                                Text(String(format: "%02d", episode.number))
-                                                    .font(.system(size: 17, weight: .bold, design: .rounded))
-                                                    .foregroundStyle(Color.kovzaAmber)
-                                                VStack(alignment: .leading, spacing: 3) {
-                                                    Text(episode.title).kovzaFont(15).multilineTextAlignment(.leading)
-                                                    Text(episodeDetails).kovzaFont(11).foregroundStyle(Color.kovzaSlate)
-                                                }
-                                                Spacer()
-                                                Image(systemName: "play.circle.fill").foregroundStyle(Color.kovzaAmber)
-                                            }
-                                            .padding(12).frame(maxWidth: .infinity, alignment: .leading)
-                                            .background(Color.kovzaPlaster, in: RoundedRectangle(cornerRadius: 13))
                                         }
-                                        .buttonStyle(.plain)
                                     }
                                 }
                                 .padding(.horizontal, 18).padding(.bottom, 24)
@@ -921,6 +903,37 @@ struct PartyMediaSearchView: View {
               (response as? HTTPURLResponse).map({ (200..<300).contains($0.statusCode) }) == true,
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
         return json
+    }
+}
+
+private struct PartyEpisodeRow: View {
+    let episode: Episode
+    let onSelect: () -> Void
+
+    private var episodeDetails: String {
+        var parts: [String] = []
+        if !episode.airDate.isEmpty { parts.append(episode.airDate) }
+        if episode.durationMinutes > 0 { parts.append("\(episode.durationMinutes) دقيقة") }
+        return parts.joined(separator: " · ")
+    }
+
+    var body: some View {
+        Button(action: onSelect) {
+            HStack(spacing: 12) {
+                Text(String(format: "%02d", episode.number))
+                    .font(.system(size: 17, weight: .bold, design: .rounded))
+                    .foregroundStyle(Color.kovzaAmber)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(episode.title).kovzaFont(15).multilineTextAlignment(.leading)
+                    Text(episodeDetails).font(.system(size: 11)).foregroundStyle(Color.kovzaSlate)
+                }
+                Spacer()
+                Image(systemName: "play.circle.fill").foregroundStyle(Color.kovzaAmber)
+            }
+            .padding(12).frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.kovzaPlaster, in: RoundedRectangle(cornerRadius: 13))
+        }
+        .buttonStyle(.plain)
     }
 }
 
