@@ -280,6 +280,22 @@ async function handle(req, res) {
       '/tmdb/series': '/tv/popular',
       '/tmdb/top': '/movie/top_rated',
     };
+    if (pathname === '/tmdb/imdb') {
+      const type = url.searchParams.get('type') === 'tv' ? 'tv' : 'movie';
+      const id = (url.searchParams.get('id') || '').replace(/[^0-9]/g, '');
+      if (!id) return fail(res, 400, 'معرّف العمل ناقص.');
+      try {
+        const upstream = await fetch(`https://api.themoviedb.org/3/${type}/${id}/external_ids`, {
+          headers: { Authorization: `Bearer ${token}`, accept: 'application/json' },
+          signal: AbortSignal.timeout(10000),
+        });
+        if (!upstream.ok) return fail(res, 502, 'TMDB لم يستجب بنجاح.');
+        const data = await upstream.json();
+        return send(res, 200, { imdbId: data.imdb_id || null });
+      } catch {
+        return fail(res, 502, 'تعذر الوصول إلى TMDB.');
+      }
+    }
     let tmdbPath = routes[pathname];
     const search = url.searchParams.get('q');
     if (pathname === '/tmdb/search' && search) {

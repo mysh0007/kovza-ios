@@ -36,11 +36,21 @@ final class AddonClient: ObservableObject {
         do {
             let (data, _) = try await URLSession.shared.data(from: url)
             let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
+            guard let addonId = json["id"] as? String, let addonName = json["name"] as? String else {
+                errorMessage = "هذا الرابط ليس manifest إضافة صالحًا."
+                return
+            }
+            let rawResources = json["resources"] as? [Any] ?? []
+            let resources = rawResources.compactMap { entry -> String? in
+                if let name = entry as? String { return name }
+                if let object = entry as? [String: Any] { return object["name"] as? String }
+                return nil
+            }
             let addon = InstalledAddon(
-                id: (json["id"] as? String) ?? url.host ?? UUID().uuidString,
-                name: (json["name"] as? String) ?? "إضافة",
+                id: addonId,
+                name: addonName,
                 manifestURL: trimmed,
-                resources: (json["resources"] as? [String]) ?? []
+                resources: resources
             )
             installed.removeAll { $0.id == addon.id }
             installed.append(addon)
@@ -56,13 +66,26 @@ final class AddonClient: ObservableObject {
         persist()
     }
 
-    /// جلب مصادر تشغيل عمل من الإضافات المثبتة: /stream/{type}/{id}.json
+    /// معرّف IMDb للعمل عبر باك-إند كوفزا؛ الإضافات تطلب المصادر به لا بمعرّف TMDB.
+    func imdbId(for item: MediaItem) async -> String? {
+        let parts = item.id.split(separator: ":")
+        guard parts.count == 3, parts[0] == "tmdb" else { return item.id }
+        let type = parts[1] == "tv" ? "tv" : "movie"
+        guard let url = URL(string: "https://kovza.dayyifna.live/api/tmdb/imdb?type=\(type)&id=\(parts[2])"),
+              let (data, _) = try? await URLSession.shared.data(from: url),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else { return nil }
+        return json["imdbId"] as? String
+    }
+
+    /// جلب مصادر تشغيل عمل من الإضافات المثبتة: /stream/{type}/{imdbId}.json
     func streams(for item: MediaItem) async -> [StreamSource] {
+        guard let imdbId = await imdbId(for: item) else { return [] }
         var results: [StreamSource] = []
         for addon in installed {
             let base = addon.manifestURL.replacingOccurrences(of: "/manifest.json", with: "")
             let type = item.kind == "مسلسل" ? "series" : "movie"
-            guard let url = URL(string: "\(base)/stream/\(type)/\(item.id).json") else { continue }
+            guard let url = URL(string: "\(base)/stream/\(type)/\(imdbId).json") else { continue }
             guard let (data, _) = try? await URLSession.shared.data(from: url),
                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let streams = json["streams"] as? [[String: Any]] else { continue }
@@ -88,7 +111,8 @@ final class AddonClient: ObservableObject {
         for addon in installed {
             let base = addon.manifestURL.replacingOccurrences(of: "/manifest.json", with: "")
             let type = item.kind == "مسلسل" ? "series" : "movie"
-            guard let url = URL(string: "\(base)/subtitles/\(type)/\(item.id).json") else { continue }
+            guard let imdbId = await imdbId(for: item),
+                  let url = URL(string: "\(base)/subtitles/\(type)/\(imdbId).json") else { continue }
             guard let (data, _) = try? await URLSession.shared.data(from: url),
                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let subs = json["subtitles"] as? [[String: Any]] else { continue }

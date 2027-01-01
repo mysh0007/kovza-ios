@@ -10,6 +10,7 @@ struct DetailView: View {
     @State private var selectedEpisode: Episode?
     @State private var sources: [StreamSource] = []
     @State private var loadingSources = false
+    @State private var chosenSource: StreamSource?
 
     private var episodes: [Episode] { SampleData.episodes(for: item) }
 
@@ -24,9 +25,16 @@ struct DetailView: View {
                             RadialGradient(colors: [Color.kovzaAmber.opacity(0.30), .clear],
                                            center: .center, startRadius: 10, endRadius: 240)
                         }
-                        .overlay(alignment: .center) {
-                            KovzaEmblem().frame(width: 84, height: 96)
+                        .overlay {
+                            if let backdrop = item.backdropURL ?? item.posterURL,
+                               let url = URL(string: backdrop) {
+                                AsyncImage(url: url) { image in
+                                    image.resizable().scaledToFill()
+                                } placeholder: { Color.clear }
+                                .frame(height: 360).clipped()
+                            }
                         }
+                        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
                     Button { dismiss() } label: {
                         Image(systemName: "xmark")
                             .font(.system(size: 15, weight: .semibold))
@@ -127,7 +135,7 @@ struct DetailView: View {
                 if loadingSources {
                     ProgressView().tint(Color.kovzaAmber)
                 } else if sources.isEmpty {
-                    Text("لا مصادر بعد. ثبّت إضافة رسمية أو مصدرًا مرخّصًا من تبويب الإضافات.")
+                    Text(addonClient.installed.isEmpty ? "لا إضافات مثبّتة. ثبّت إضافة من تبويب الإضافات أولًا." : "الإضافات المثبّتة لم ترجع مصادر لهذا العمل.")
                         .kovzaFont(15).foregroundStyle(Color.kovzaSlate)
                         .padding(18)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -135,6 +143,14 @@ struct DetailView: View {
                 } else {
                     ForEach(sources) { source in
                         HStack(spacing: 14) {
+                            Button {
+                                chosenSource = source
+                                showPlayer = true
+                            } label: {
+                                Image(systemName: "play.circle.fill")
+                                    .font(.system(size: 30))
+                                    .foregroundStyle(Color.kovzaAmber)
+                            }
                             Image(systemName: "play.rectangle").foregroundStyle(Color.kovzaAmber)
                             VStack(alignment: .leading, spacing: 3) {
                                 Text("\(source.name) · \(source.quality)" + (source.id == sources.first?.id ? " · الأفضل" : "")).kovzaFont(16)
@@ -171,7 +187,7 @@ struct DetailView: View {
         }
         .fullScreenCover(isPresented: $showPlayer) {
             PlayerView(item: item, episode: selectedEpisode,
-                       sourceURL: sources.first?.url)
+                       sourceURL: chosenSource?.url ?? sources.first?.url)
         }
     }
 
