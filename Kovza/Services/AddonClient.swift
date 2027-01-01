@@ -171,9 +171,12 @@ final class AddonClient: ObservableObject {
         for addon in installed {
             let type = item.kind == "مسلسل" ? "series" : "movie"
             guard addon.enabled else { continue }
-            guard supportsResource(addon, name: "stream", type: type, itemID: baseImdbId) else {
-                lastFetchReport.append("\(addon.name): لا تعلن دعم مصدر stream لهذا النوع أو المعرّف.")
+            guard addon.resources.contains("stream") else {
+                lastFetchReport.append("\(addon.name): لا تعلن مورد stream في manifest.")
                 continue
+            }
+            if !supportsResource(addon, name: "stream", type: type, itemID: baseImdbId) {
+                lastFetchReport.append("\(addon.name): قيود النوع أو بادئة المعرّف في manifest لا تطابق الطلب؛ أجرب stream للتوافق.")
             }
             guard let url = endpoint(for: addon, path: ["stream", type, "\(imdbId).json"]),
                   let json = try? await loadJSON(from: url),
@@ -185,12 +188,19 @@ final class AddonClient: ObservableObject {
                 guard let value = stream["url"] as? String else { return false }
                 return secureURL(value) != nil
             }.count
+            let unsupportedP2PCount = streams.filter { stream in
+                let hasSecureURL = (stream["url"] as? String).flatMap(secureURL) != nil
+                return !hasSecureURL && hasP2PFields(stream)
+            }.count
             if streams.isEmpty {
                 lastFetchReport.append("\(addon.name): لا مصادر لهذا العمل.")
             } else if secureURLCount == 0 {
-                lastFetchReport.append("\(addon.name): لم تُرجع روابط HTTPS صالحة؛ تُهمل الروابط غير الآمنة أو P2P.")
+                lastFetchReport.append("\(addon.name): لم تُرجع روابط HTTPS صالحة؛ تُهمل الروابط غير الآمنة.")
             } else {
                 lastFetchReport.append("\(addon.name): \(secureURLCount) رابط HTTPS من \(streams.count) مصدر مرجَع؛ التوافق الفعلي يتأكد عند التشغيل.")
+            }
+            if unsupportedP2PCount > 0 {
+                lastFetchReport.append("\(addon.name): \(unsupportedP2PCount) نتيجة تحمل بيانات تورنت/P2P (مثل infoHash أو fileIdx أو sources) بلا رابط HTTPS صالح؛ AVPlayer لا يشغّل magnet/P2P.")
             }
             for stream in streams {
                 guard let urlString = stream["url"] as? String,
@@ -545,10 +555,22 @@ final class AddonClient: ObservableObject {
         let allowed = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~=&")
         let pieces = path.map { $0.addingPercentEncoding(withAllowedCharacters: allowed) ?? "" }
         components.percentEncodedPath = encodedPath + pieces.joined(separator: "/")
-        components.query = nil
         components.fragment = nil
         guard let result = components.url else { return nil }
         return secureURL(result.absoluteString)
+    }
+
+    private func hasP2PFields(_ stream: [String: Any]) -> Bool {
+        let p2pKeys = ["infoHash", "fileIdx", "sources", "magnet", "torrent", "peer", "peers"]
+        if p2pKeys.contains(where: { key in
+            guard let value = stream[key], !(value is NSNull) else { return false }
+            if let string = value as? String { return !string.isEmpty }
+            if let array = value as? [Any] { return !array.isEmpty }
+            return true
+        }) {
+            return true
+        }
+        return (stream["url"] as? String)?.lowercased().hasPrefix("magnet:") == true
     }
 
     private func secureURL(_ value: String) -> URL? {

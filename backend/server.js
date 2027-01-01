@@ -45,7 +45,50 @@ function loadDb() {
 }
 let db = loadDb();
 const addonCache = new Map();
+const ADDON_CACHE_MAX_ENTRIES = 500;
+const ADDON_CACHE_MAX_BYTES = 32 * 1024 * 1024;
+const MAX_UPSTREAM_JSON_BYTES = 2 * 1024 * 1024;
+let addonCacheBytes = 0;
+function deleteAddonCache(key) {
+  const entry = addonCache.get(key);
+  if (!entry) return;
+  addonCache.delete(key);
+  addonCacheBytes = Math.max(0, addonCacheBytes - entry.bytes);
+}
+function getAddonCache(key) {
+  const entry = addonCache.get(key);
+  if (!entry) return null;
+  if (entry.expiresAt <= Date.now()) { deleteAddonCache(key); return null; }
+  addonCache.delete(key);
+  addonCache.set(key, entry);
+  return entry;
+}
+function setAddonCache(key, data, ttlMs) {
+  const bytes = Buffer.byteLength(JSON.stringify(data));
+  if (bytes > MAX_UPSTREAM_JSON_BYTES) return;
+  const now = Date.now();
+  deleteAddonCache(key);
+  addonCache.set(key, { at: now, expiresAt: now + ttlMs, bytes, data });
+  addonCacheBytes += bytes;
+  while (addonCache.size > ADDON_CACHE_MAX_ENTRIES || addonCacheBytes > ADDON_CACHE_MAX_BYTES) {
+    deleteAddonCache(addonCache.keys().next().value);
+  }
+}
+const addonCacheJanitor = setInterval(() => {
+  const now = Date.now();
+  for (const [key, entry] of addonCache) if (entry.expiresAt <= now) deleteAddonCache(key);
+}, 60_000);
+addonCacheJanitor.unref?.();
 const partyRooms = new Map();
+const partyStreams = new Map();
+const PARTY_ROOM_TTL_MS = 12 * 60 * 60 * 1000;
+const PARTY_MAX_ROOMS = 500;
+const PARTY_MAX_MESSAGES = 200;
+const PARTY_MAX_MEMBERS = Math.min(100, Math.max(2, Number.parseInt(process.env.PARTY_MAX_MEMBERS || '50', 10) || 50));
+const PARTY_MAX_STREAMS_PER_ROOM = Math.min(100, Math.max(1, Number.parseInt(process.env.PARTY_MAX_STREAMS_PER_ROOM || '50', 10) || 50));
+const PARTY_MAX_STREAMS = Math.min(2000, Math.max(1, Number.parseInt(process.env.PARTY_MAX_STREAMS || '1000', 10) || 1000));
+const PARTY_MAX_PENDING_SSE_BYTES = 64 * 1024;
+let partyStreamCount = 0;
 function saveDb() {
   fs.mkdirSync(DATA_DIR, { recursive: true });
   const tmp = DB_FILE + '.tmp-' + process.pid;
@@ -94,6 +137,55 @@ function verifyToken(token) {
 // ---------- Helpers ----------
 const id = () => crypto.randomUUID();
 const nowIso = () => new Date().toISOString();
+const publicPartyRoom = (room, viewer) => {
+  const { memberIds, messages, ...visible } = room;
+  return { ...visible, isHost: room.hostId === viewer.id };
+};
+const hasPartyLink = (value) => /(?:https?:\/\/|rtsp:|rtmp:|mms:|magnet:|ftp:|(?:^|\s)www\.)/i.test(value);
+function writePartyEvent(res, event, payload) {
+  if (!res.writableEnded && !res.destroyed) {
+    const accepted = res.write(`event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`);
+    if (!accepted && res.writableLength > PARTY_MAX_PENDING_SSE_BYTES) res.destroy();
+  }
+}
+function cleanupPartyStream(code, stream) {
+  const streams = partyStreams.get(code);
+  if (streams) {
+    if (streams.delete(stream)) partyStreamCount = Math.max(0, partyStreamCount - 1);
+    if (!streams.size) partyStreams.delete(code);
+  }
+  stream.req.removeListener('close', stream.onRequestClose);
+  stream.res.removeListener('close', stream.onResponseClose);
+}
+function closePartyStream(code, stream) {
+  cleanupPartyStream(code, stream);
+  if (!stream.res.writableEnded && !stream.res.destroyed) stream.res.end();
+}
+function broadcastPartyRoom(room) {
+  for (const stream of [...(partyStreams.get(room.code) || [])]) {
+    if (!room.memberIds.includes(stream.user.id)) closePartyStream(room.code, stream);
+    else writePartyEvent(stream.res, 'room', { room: publicPartyRoom(room, stream.user) });
+  }
+}
+function broadcastPartyChat(room, message) {
+  for (const stream of [...(partyStreams.get(room.code) || [])]) {
+    if (!room.memberIds.includes(stream.user.id)) closePartyStream(room.code, stream);
+    else writePartyEvent(stream.res, 'chat', message);
+  }
+}
+function closePartyRoom(room) {
+  partyRooms.delete(room.code);
+  for (const stream of [...(partyStreams.get(room.code) || [])]) closePartyStream(room.code, stream);
+}
+function pruneExpiredPartyRooms() {
+  const cutoff = Date.now() - PARTY_ROOM_TTL_MS;
+  for (const room of [...partyRooms.values()]) {
+    const updatedAt = Date.parse(room.updatedAt);
+    if (!Number.isFinite(updatedAt) || updatedAt < cutoff) closePartyRoom(room);
+  }
+}
+const partyRoomJanitor = setInterval(pruneExpiredPartyRooms, 60_000);
+partyRoomJanitor.unref?.();
 const publicUser = (u) => ({ id: u.id, name: u.name, email: u.email, createdAt: u.createdAt });
 const publicProfile = (p) => ({
   id: p.id, name: p.name, color: p.color, isKids: !!p.isKids, createdAt: p.createdAt,
@@ -215,9 +307,34 @@ async function fetchAddonJson(target) {
       continue;
     }
     if (!upstream.ok) throw new Error('upstream');
-    return upstream.json();
+    return readJsonLimited(upstream);
   }
   throw new Error('redirect');
+}
+
+async function readJsonLimited(response, maxBytes = MAX_UPSTREAM_JSON_BYTES) {
+  const contentLength = response.headers.get('content-length');
+  if (contentLength && Number(contentLength) > maxBytes) throw new Error('response-too-large');
+  if (!response.body) throw new Error('empty-response');
+  const reader = response.body.getReader();
+  const chunks = [];
+  let totalBytes = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      totalBytes += value.byteLength;
+      if (totalBytes > maxBytes) {
+        await reader.cancel();
+        throw new Error('response-too-large');
+      }
+      chunks.push(Buffer.from(value));
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const body = Buffer.concat(chunks, totalBytes);
+  return JSON.parse(body.toString('utf8'));
 }
 
 // ---------- Routes ----------
@@ -291,8 +408,15 @@ async function handle(req, res) {
     delete db.library[user.id];
     delete db.progress[user.id];
     delete db.addons[user.id];
-    for (const [code, room] of partyRooms) {
-      if (room.hostId === user.id) partyRooms.delete(code);
+    for (const room of [...partyRooms.values()]) {
+      if (room.hostId === user.id) closePartyRoom(room);
+      else if (room.memberIds.includes(user.id)) {
+        const index = room.memberIds.indexOf(user.id);
+        room.memberIds.splice(index, 1);
+        room.members.splice(index, 1);
+        room.updatedAt = nowIso();
+        broadcastPartyRoom(room);
+      }
     }
     saveDb();
     return send(res, 200, { ok: true, deleted: true });
@@ -316,14 +440,13 @@ async function handle(req, res) {
     const base = manifestUrl.replace(/\/manifest\.json$/, '');
     const target = `${base}/${resource}/${type}/${encodeURIComponent(itemId)}.json`;
     const cacheKey = target;
-    const cached = addonCache.get(cacheKey);
-    if (cached && Date.now() - cached.at < 5 * 60 * 1000) {
+    const cached = getAddonCache(cacheKey);
+    if (cached) {
       return send(res, 200, { ...cached.data, _cache: 'hit' });
     }
     try {
       const data = await fetchAddonJson(target);
-      addonCache.set(cacheKey, { at: Date.now(), data });
-      if (addonCache.size > 500) addonCache.delete(addonCache.keys().next().value);
+      setAddonCache(cacheKey, data, 5 * 60 * 1000);
       return send(res, 200, { ...data, _cache: 'miss' });
     } catch {
       return fail(res, 502, 'تعذر الوصول للإضافة.');
@@ -349,8 +472,8 @@ async function handle(req, res) {
       const tmdbTarget = isSeason
         ? `https://api.themoviedb.org/3/tv/${tmdbId}/season/${seasonNumber}?language=ar-SA`
         : `https://api.themoviedb.org/3/${type}/${tmdbId}?language=ar-SA`;
-      const cachedDetail = addonCache.get(tmdbTarget);
-      if (cachedDetail && Date.now() - cachedDetail.at < 30 * 60 * 1000) {
+      const cachedDetail = getAddonCache(tmdbTarget);
+      if (cachedDetail) {
         return send(res, 200, { ...cachedDetail.data, _cache: 'hit' });
       }
       try {
@@ -359,7 +482,7 @@ async function handle(req, res) {
           signal: AbortSignal.timeout(10000),
         });
         if (!upstream.ok) return fail(res, 502, 'TMDB لم يستجب بنجاح.');
-        const data = await upstream.json();
+        const data = await readJsonLimited(upstream);
         let ageRating = null;
         let ageRatingRegion = null;
         if (!isSeason) {
@@ -372,7 +495,7 @@ async function handle(req, res) {
               signal: AbortSignal.timeout(2500),
             });
             if (certificationResponse.ok) {
-              const certificationData = await certificationResponse.json();
+              const certificationData = await readJsonLimited(certificationResponse);
               const entries = certificationData.results || [];
               const preferred = [
                 ...entries.filter((entry) => entry.iso_3166_1 === 'SA'),
@@ -436,7 +559,7 @@ async function handle(req, res) {
               poster: data.poster_path ? `https://image.tmdb.org/t/p/w500${data.poster_path}` : null,
               backdrop: data.backdrop_path ? `https://image.tmdb.org/t/p/w1280${data.backdrop_path}` : null,
             };
-        addonCache.set(tmdbTarget, { at: Date.now(), data: payload });
+        setAddonCache(tmdbTarget, payload, 30 * 60 * 1000);
         return send(res, 200, { ...payload, _cache: 'miss' });
       } catch {
         return fail(res, 502, 'تعذر الوصول إلى TMDB.');
@@ -452,7 +575,7 @@ async function handle(req, res) {
           signal: AbortSignal.timeout(10000),
         });
         if (!upstream.ok) return fail(res, 502, 'TMDB لم يستجب بنجاح.');
-        const data = await upstream.json();
+        const data = await readJsonLimited(upstream);
         return send(res, 200, { imdbId: data.imdb_id || null });
       } catch {
         return fail(res, 502, 'تعذر الوصول إلى TMDB.');
@@ -466,8 +589,8 @@ async function handle(req, res) {
     if (!tmdbPath) return fail(res, 404, 'مسار TMDB غير معروف.');
     const sep = tmdbPath.includes('?') ? '' : '?';
     const target = `https://api.themoviedb.org/3${tmdbPath}${sep}language=ar-SA&page=1`;
-    const cached = addonCache.get(target);
-    if (cached && Date.now() - cached.at < 30 * 60 * 1000) {
+    const cached = getAddonCache(target);
+    if (cached) {
       return send(res, 200, { ...cached.data, _cache: 'hit' });
     }
     try {
@@ -476,7 +599,7 @@ async function handle(req, res) {
         signal: AbortSignal.timeout(10000),
       });
       if (!upstream.ok) return fail(res, 502, 'TMDB لم يستجب بنجاح.');
-      const data = await upstream.json();
+      const data = await readJsonLimited(upstream);
       const items = (data.results || []).filter((r) => r.media_type !== 'person').map((r) => ({
         id: `tmdb:${r.media_type || (r.title ? 'movie' : 'tv')}:${r.id}`,
         title: r.title || r.name || '',
@@ -490,25 +613,22 @@ async function handle(req, res) {
         backdrop: r.backdrop_path ? `https://image.tmdb.org/t/p/w1280${r.backdrop_path}` : null,
       }));
       const payload = { items };
-      addonCache.set(target, { at: Date.now(), data: payload });
+      setAddonCache(target, payload, 30 * 60 * 1000);
       return send(res, 200, { ...payload, _cache: 'miss' });
     } catch {
       return fail(res, 502, 'تعذر الوصول إلى TMDB.');
     }
   }
 
-  // ----- Watch Party: عضوية الغرفة وحالتها فقط (لا روابط بث أو ترحيل فيديو) -----
-  const publicPartyRoom = (room, viewer) => {
-    const { memberIds, ...visible } = room;
-    return { ...visible, isHost: room.hostId === viewer.id };
-  };
-  const hasPartyLink = (value) => /(?:https?:\/\/|rtsp:|rtmp:|mms:|magnet:|ftp:|(?:^|\s)www\.)/i.test(value);
+  // ----- Watch Party: room state and chat only (no stream URLs or video relay) -----
   if (pathname === '/party' && method === 'POST') {
+    pruneExpiredPartyRooms();
+    if (partyRooms.size >= PARTY_MAX_ROOMS) return fail(res, 503, 'وصلت الغرف النشطة إلى الحد الأقصى؛ حاول لاحقًا.');
     const body = await readBody(req);
     const itemId = cleanStr(body.itemId, 120);
-    const title = cleanStr(body.title, 160) || itemId;
-    if (!title || hasPartyLink(title) || hasPartyLink(itemId)) {
-      return fail(res, 400, 'أدخل عنوانًا أو معرّف عمل صالحًا؛ لا تُقبل روابط البث.');
+    const title = cleanStr(body.title, 160) || itemId || 'غرفة مشاهدة';
+    if (hasPartyLink(title) || hasPartyLink(itemId)) {
+      return fail(res, 400, 'عنوان الغرفة أو معرّف العمل غير صالح؛ لا تُقبل روابط البث.');
     }
     const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
     let code;
@@ -519,17 +639,83 @@ async function handle(req, res) {
       code,
       hostId: user.id,
       itemId,
+      episodeSeason: null,
+      episodeNumber: null,
       title,
       positionSeconds: 0,
       playing: false,
+      stateRevision: 0,
+      stateUpdatedAt: nowIso(),
       updatedAt: nowIso(),
       members: [user.name],
       memberIds: [user.id],
+      messages: [],
+      messageCount: 0,
     };
     partyRooms.set(room.code, room);
     return send(res, 201, { room: publicPartyRoom(room, user) });
   }
   const partyMatch = pathname.match(/^\/party\/([A-Z0-9]{6})$/);
+  const partyChatMatch = pathname.match(/^\/party\/([A-Z0-9]{6})\/chat$/);
+  const partyEventsMatch = pathname.match(/^\/party\/([A-Z0-9]{6})\/events$/);
+  if (partyEventsMatch && method === 'GET') {
+    const code = partyEventsMatch[1];
+    const room = partyRooms.get(code);
+    if (!room) return fail(res, 404, 'الغرفة غير موجودة.');
+    if (!room.memberIds.includes(user.id)) return fail(res, 403, 'انضم إلى الغرفة أولًا.');
+    const roomStreams = partyStreams.get(code);
+    if ((roomStreams?.size || 0) >= PARTY_MAX_STREAMS_PER_ROOM || partyStreamCount >= PARTY_MAX_STREAMS) {
+      return fail(res, 503, 'وصلت قناة التحديث إلى الحد الأقصى؛ حاول مجددًا لاحقًا.');
+    }
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-transform',
+      'Connection': 'keep-alive',
+      'X-Accel-Buffering': 'no',
+      'Access-Control-Allow-Origin': '*',
+      'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+      'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
+    });
+    if (typeof res.flushHeaders === 'function') res.flushHeaders();
+    const stream = { req, res, user };
+    stream.onResponseClose = () => cleanupPartyStream(code, stream);
+    stream.onRequestClose = () => {
+      if (req.aborted || !res.writable) cleanupPartyStream(code, stream);
+      else req.removeListener('close', stream.onRequestClose);
+    };
+    if (!partyStreams.has(code)) partyStreams.set(code, new Set());
+    partyStreams.get(code).add(stream);
+    partyStreamCount++;
+    res.once('close', stream.onResponseClose);
+    req.once('close', stream.onRequestClose);
+    writePartyEvent(res, 'room', { room: publicPartyRoom(room, user) });
+    return;
+  }
+  if (partyChatMatch && method === 'GET') {
+    const room = partyRooms.get(partyChatMatch[1]);
+    if (!room) return fail(res, 404, 'الغرفة غير موجودة.');
+    if (!room.memberIds.includes(user.id)) return fail(res, 403, 'انضم إلى الغرفة أولًا.');
+    const afterRaw = url.searchParams.get('after');
+    const after = afterRaw === null ? 0 : Number(afterRaw);
+    if (!Number.isSafeInteger(after) || after < 0) return fail(res, 400, 'قيمة after غير صالحة.');
+    const messages = room.messages.filter((message) => message.id > after);
+    return send(res, 200, { messages, cursor: messages.length ? messages[messages.length - 1].id : room.messageCount });
+  }
+  if (partyChatMatch && method === 'POST') {
+    const room = partyRooms.get(partyChatMatch[1]);
+    if (!room) return fail(res, 404, 'الغرفة غير موجودة.');
+    if (!room.memberIds.includes(user.id)) return fail(res, 403, 'انضم إلى الغرفة أولًا.');
+    const body = await readBody(req);
+    const text = typeof body.text === 'string' ? body.text.trim() : '';
+    if (!text || text.length > 500) return fail(res, 400, 'يجب أن تكون الرسالة بين 1 و500 محرف.');
+    const message = { id: room.messageCount + 1, userId: user.id, name: user.name, text, sentAt: nowIso() };
+    room.messages.push(message);
+    if (room.messages.length > PARTY_MAX_MESSAGES) room.messages.splice(0, room.messages.length - PARTY_MAX_MESSAGES);
+    room.messageCount = message.id;
+    room.updatedAt = nowIso();
+    broadcastPartyChat(room, message);
+    return send(res, 201, { message });
+  }
   if (partyMatch && method === 'GET') {
     const room = partyRooms.get(partyMatch[1]);
     if (!room) return fail(res, 404, 'الغرفة غير موجودة.');
@@ -540,12 +726,28 @@ async function handle(req, res) {
     const room = partyRooms.get(partyMatch[1]);
     if (!room) return fail(res, 404, 'الغرفة غير موجودة.');
     const body = await readBody(req);
-    const changesMetadata = body.title !== undefined || body.itemId !== undefined;
+    const changesMetadata = body.title !== undefined || body.itemId !== undefined ||
+      body.episodeSeason !== undefined || body.episodeNumber !== undefined;
     if (changesMetadata && room.hostId !== user.id) {
       return fail(res, 403, 'تعديل عنوان الغرفة متاح للمضيف فقط.');
     }
+    const changesPlayback = body.positionSeconds !== undefined || body.playing !== undefined;
+    if (changesPlayback && room.hostId !== user.id) {
+      return fail(res, 403, 'التحكم بالتشغيل والتقديم متاح للمضيف فقط.');
+    }
     let updatedTitle;
     let updatedItemId;
+    let updatedEpisodeSeason;
+    let updatedEpisodeNumber;
+    const changesEpisode = body.episodeSeason !== undefined || body.episodeNumber !== undefined;
+    if (changesEpisode) {
+      const emptyEpisode = body.episodeSeason === null && body.episodeNumber === null;
+      const validEpisode = Number.isInteger(body.episodeSeason) && body.episodeSeason >= 1 && body.episodeSeason <= 1000 &&
+        Number.isInteger(body.episodeNumber) && body.episodeNumber >= 1 && body.episodeNumber <= 1000;
+      if (!emptyEpisode && !validEpisode) return fail(res, 400, 'الموسم ورقم الحلقة غير صالحين.');
+      updatedEpisodeSeason = emptyEpisode ? null : body.episodeSeason;
+      updatedEpisodeNumber = emptyEpisode ? null : body.episodeNumber;
+    }
     if (body.title !== undefined || body.itemId !== undefined) {
       if (body.title !== undefined) {
         updatedTitle = cleanStr(body.title, 160);
@@ -556,18 +758,42 @@ async function handle(req, res) {
         if (hasPartyLink(updatedItemId)) return fail(res, 400, 'لا تُقبل روابط البث أو الروابط الخارجية.');
       }
     }
+    let joined = false;
     if (body.join === true && !room.memberIds.includes(user.id)) {
+      if (room.memberIds.length >= PARTY_MAX_MEMBERS) return fail(res, 409, 'وصلت الغرفة إلى الحد الأقصى للأعضاء.');
       room.memberIds.push(user.id);
       room.members.push(user.name);
+      joined = true;
     }
     if (!room.memberIds.includes(user.id)) return fail(res, 403, 'انضم إلى الغرفة أولًا.');
-    if (updatedTitle !== undefined) room.title = updatedTitle;
-    if (updatedItemId !== undefined) room.itemId = updatedItemId;
-    if (typeof body.positionSeconds === 'number' && Number.isFinite(body.positionSeconds)) {
-      room.positionSeconds = Math.max(0, body.positionSeconds);
+    let stateChanged = false;
+    if (updatedTitle !== undefined && room.title !== updatedTitle) { room.title = updatedTitle; stateChanged = true; }
+    if (updatedItemId !== undefined && room.itemId !== updatedItemId) {
+      room.itemId = updatedItemId;
+      stateChanged = true;
+      if (!changesEpisode) { room.episodeSeason = null; room.episodeNumber = null; }
     }
-    if (typeof body.playing === 'boolean') room.playing = body.playing;
-    room.updatedAt = nowIso();
+    if (changesEpisode && (room.episodeSeason !== updatedEpisodeSeason || room.episodeNumber !== updatedEpisodeNumber)) {
+      room.episodeSeason = updatedEpisodeSeason;
+      room.episodeNumber = updatedEpisodeNumber;
+      stateChanged = true;
+    }
+    if (typeof body.positionSeconds === 'number' && Number.isFinite(body.positionSeconds)) {
+      const position = Math.max(0, body.positionSeconds);
+      if (room.positionSeconds !== position) { room.positionSeconds = position; stateChanged = true; }
+    }
+    if (typeof body.playing === 'boolean' && room.playing !== body.playing) {
+      room.playing = body.playing;
+      stateChanged = true;
+    }
+    if (joined || stateChanged) {
+      room.updatedAt = nowIso();
+      if (stateChanged) {
+        room.stateRevision++;
+        room.stateUpdatedAt = room.updatedAt;
+      }
+      broadcastPartyRoom(room);
+    }
     return send(res, 200, { room: publicPartyRoom(room, user) });
   }
   if (partyMatch && method === 'DELETE') {
@@ -575,13 +801,14 @@ async function handle(req, res) {
     if (!room) return fail(res, 404, 'الغرفة غير موجودة.');
     if (!room.memberIds.includes(user.id)) return fail(res, 403, 'لست عضوًا في هذه الغرفة.');
     if (room.hostId === user.id) {
-      partyRooms.delete(room.code);
+      closePartyRoom(room);
       return send(res, 200, { ok: true, closed: true });
     }
     const index = room.memberIds.indexOf(user.id);
     room.memberIds.splice(index, 1);
     room.members.splice(index, 1);
     room.updatedAt = nowIso();
+    broadcastPartyRoom(room);
     return send(res, 200, { ok: true, left: true, room: publicPartyRoom(room, user) });
   }
 

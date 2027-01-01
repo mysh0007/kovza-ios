@@ -21,6 +21,9 @@ const server = spawn(process.execPath, [path.join(here, 'server.js')], {
     KOVZA_DATA_DIR: dataDir,
     KOVZA_JWT_SECRET: 'test-secret-not-for-production',
     TMDB_TOKEN: '',
+    PARTY_MAX_MEMBERS: '2',
+    PARTY_MAX_STREAMS_PER_ROOM: '1',
+    PARTY_MAX_STREAMS: '2',
   },
   stdio: ['ignore', 'pipe', 'pipe'],
 });
@@ -45,6 +48,60 @@ async function call(method, route, body, token) {
   let json = null;
   try { json = await res.json(); } catch { /* empty */ }
   return { status: res.status, json };
+}
+async function openSse(route, token) {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 30_000);
+  const res = await fetch(BASE + route, {
+    headers: { Authorization: `Bearer ${token}`, Accept: 'text/event-stream' },
+    signal: controller.signal,
+  });
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  return {
+    status: res.status,
+    async nextFrame() {
+      while (true) {
+        const boundary = buffer.indexOf('\n\n');
+        if (boundary >= 0) {
+          const frame = buffer.slice(0, boundary);
+          buffer = buffer.slice(boundary + 2);
+          return frame;
+        }
+        const { value, done } = await reader.read();
+        if (done) return buffer;
+        buffer += decoder.decode(value, { stream: true });
+      }
+    },
+    async close() {
+      clearTimeout(timeout);
+      controller.abort();
+      await reader.cancel().catch(() => {});
+    },
+  };
+}
+async function waitForSseCapacity(route, token) {
+  for (let attempt = 0; attempt < 20; attempt++) {
+    const controller = new AbortController();
+    const response = await fetch(BASE + route, {
+      headers: { Authorization: `Bearer ${token}`, Accept: 'text/event-stream' },
+      signal: controller.signal,
+    });
+    if (response.status === 200) {
+      const reader = response.body.getReader();
+      try { await reader.read(); }
+      finally {
+        controller.abort();
+        await reader.cancel().catch(() => {});
+      }
+      return true;
+    }
+    await response.body?.cancel().catch(() => {});
+    if (response.status !== 503) return false;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  return false;
 }
 async function waitForHealth() {
   for (let i = 0; i < 50; i++) {
@@ -157,6 +214,12 @@ try {
   check('party creation rejects stream URLs', unsafeParty.status === 400);
   const unsafePartyTitle = await call('POST', '/party', { title: 'https://stream.example/video' }, token);
   check('party creation rejects URLs in the room title', unsafePartyTitle.status === 400);
+  const emptyParty = await call('POST', '/party', {}, token);
+  check('POST /party allows an empty room with the default title',
+    emptyParty.status === 201 && emptyParty.json?.room?.title === 'غرفة مشاهدة' &&
+    emptyParty.json?.room?.itemId === '' && emptyParty.json?.room?.stateRevision === 0);
+  check('public room does not include the private messages array',
+    !Object.hasOwn(emptyParty.json?.room || {}, 'messages') && emptyParty.json?.room?.messageCount === 0);
 
   const memberReg = await call('POST', '/auth/register', {
     name: 'ضيف', email: `party-member-${Date.now()}@example.com`, password,
@@ -165,15 +228,82 @@ try {
   const joined = await call('PUT', `/party/${partyCode}`, { join: true }, memberToken);
   check('PUT /party/{code} joins a non-host member', joined.status === 200 &&
     joined.json?.room?.members.includes('ضيف') && joined.json?.room?.isHost === false);
+  const extraMemberReg = await call('POST', '/auth/register', {
+    name: 'عضو إضافي', email: `party-overflow-${Date.now()}@example.com`, password,
+  });
+  const overflowJoin = await call('PUT', `/party/${partyCode}`, { join: true }, extraMemberReg.json?.token);
+  check('room rejects members beyond configured capacity', overflowJoin.status === 409);
   const joinedAgain = await call('PUT', `/party/${partyCode}`, { join: true }, memberToken);
   check('joining the same room twice does not duplicate the member',
     joinedAgain.status === 200 && joinedAgain.json?.room?.members.filter((name) => name === 'ضيف').length === 1);
+  const liveSse = await openSse(`/party/${partyCode}/events`, memberToken);
+  const liveInitialFrame = await liveSse.nextFrame();
+  check('persistent SSE connection receives its initial room frame', liveSse.status === 200 && liveInitialFrame.includes('event: room'));
+  const perRoomSseLimit = await call('GET', `/party/${partyCode}/events`, undefined, memberToken);
+  check('room rejects SSE connections beyond its configured capacity', perRoomSseLimit.status === 503);
+  const secondRoomSse = await openSse(`/party/${emptyParty.json?.room?.code}/events`, token);
+  const secondRoomInitial = await secondRoomSse.nextFrame();
+  check('another room may open a connection within the global SSE capacity', secondRoomSse.status === 200 && secondRoomInitial.includes('event: room'));
+  const globalLimitRoom = await call('POST', '/party', { title: 'غرفة اختبار الحد العام' }, token);
+  const globalSseLimit = await call('GET', `/party/${globalLimitRoom.json?.room?.code}/events`, undefined, token);
+  check('server rejects SSE connections beyond global capacity', globalSseLimit.status === 503);
+  await call('DELETE', `/party/${globalLimitRoom.json?.room?.code}`, undefined, token);
+  const sseUnauthorized = await call('GET', `/party/${partyCode}/events`);
+  check('SSE requires authentication', sseUnauthorized.status === 401);
+  const chatNonMemberGet = await call('GET', `/party/${emptyParty.json?.room?.code}/chat`, undefined, memberToken);
+  check('chat history requires room membership', chatNonMemberGet.status === 403);
+  const chatNonMemberPost = await call('POST', `/party/${emptyParty.json?.room?.code}/chat`, { text: 'لا' }, memberToken);
+  check('posting chat requires room membership', chatNonMemberPost.status === 403);
+  const blankChat = await call('POST', `/party/${partyCode}/chat`, { text: '   ' }, memberToken);
+  check('chat rejects blank text after trimming', blankChat.status === 400);
+  const longChat = await call('POST', `/party/${partyCode}/chat`, { text: 'x'.repeat(501) }, memberToken);
+  check('chat rejects messages over 500 characters', longChat.status === 400);
+  const sentChat = await call('POST', `/party/${partyCode}/chat`, { text: '  مرحبًا  ' }, memberToken);
+  check('chat trims text and returns the saved message', sentChat.status === 201 &&
+    sentChat.json?.message?.text === 'مرحبًا' && sentChat.json?.message?.userId === memberReg.json?.user?.id);
+  const liveChatFrame = await liveSse.nextFrame();
+  check('SSE broadcasts new chat messages to connected room members',
+    liveChatFrame.includes('event: chat') && liveChatFrame.includes('مرحبًا'));
+  const chatHistory = await call('GET', `/party/${partyCode}/chat?after=0`, undefined, memberToken);
+  check('chat history returns cursor and messages', chatHistory.status === 200 &&
+    chatHistory.json?.messages?.length === 1 && chatHistory.json?.messages[0]?.id === 1 &&
+    chatHistory.json?.cursor === 1 && !!chatHistory.json?.messages[0]?.sentAt);
   const guestRename = await call('PUT', `/party/${partyCode}`, { title: 'تغيير غير مصرح' }, memberToken);
   check('only host may update room title or item', guestRename.status === 403);
   const hostUpdate = await call('PUT', `/party/${partyCode}`,
-    { title: 'عنوان محدّث', itemId: 'tmdb:tv:1399' }, token);
+    { title: 'عنوان محدّث', itemId: 'tmdb:tv:1399', episodeSeason: 2, episodeNumber: 3 }, token);
   check('host may update room title and item id', hostUpdate.status === 200 &&
-    hostUpdate.json?.room?.title === 'عنوان محدّث' && hostUpdate.json?.room?.itemId === 'tmdb:tv:1399');
+    hostUpdate.json?.room?.title === 'عنوان محدّث' && hostUpdate.json?.room?.itemId === 'tmdb:tv:1399' &&
+    hostUpdate.json?.room?.episodeSeason === 2 && hostUpdate.json?.room?.episodeNumber === 3);
+  const roomUpdateFrame = await liveSse.nextFrame();
+  check('SSE broadcasts selected item and episode metadata',
+    roomUpdateFrame.includes('event: room') && roomUpdateFrame.includes('"episodeSeason":2'));
+  check('content updates increment revision and update state timestamps',
+    hostUpdate.json?.room?.stateRevision === 1 && !!hostUpdate.json?.room?.stateUpdatedAt &&
+    !!hostUpdate.json?.room?.updatedAt);
+  const memberPlayback = await call('PUT', `/party/${partyCode}`,
+    { positionSeconds: 87.5, playing: true }, memberToken);
+  check('non-host member cannot override authoritative playback state', memberPlayback.status === 403);
+  const hostPlayback = await call('PUT', `/party/${partyCode}`,
+    { positionSeconds: 87.5, playing: true }, token);
+  check('host playback update increments state revision',
+    hostPlayback.status === 200 && hostPlayback.json?.room?.positionSeconds === 87.5 &&
+    hostPlayback.json?.room?.playing === true && hostPlayback.json?.room?.stateRevision === 2 &&
+    !!hostPlayback.json?.room?.stateUpdatedAt);
+  const playbackUpdateFrame = await liveSse.nextFrame();
+  check('SSE broadcasts authoritative playback position and state',
+    playbackUpdateFrame.includes('event: room') && playbackUpdateFrame.includes('"positionSeconds":87.5') &&
+    playbackUpdateFrame.includes('"playing":true'));
+  await liveSse.close();
+  await secondRoomSse.close();
+  check('closing SSE connections releases room capacity',
+    await waitForSseCapacity(`/party/${partyCode}/events`, memberToken));
+  const invalidEpisode = await call('PUT', `/party/${partyCode}`,
+    { episodeSeason: 0, episodeNumber: 3 }, token);
+  check('host update rejects invalid season or episode numbers', invalidEpisode.status === 400);
+  const chatAfter = await call('GET', `/party/${partyCode}/chat?after=1`, undefined, memberToken);
+  check('chat after cursor returns no duplicate messages', chatAfter.status === 200 &&
+    chatAfter.json?.messages?.length === 0 && chatAfter.json?.cursor === 1);
   const guestStreamUpdate = await call('PUT', `/party/${partyCode}`,
     { itemId: 'https://stream.example/video' }, token);
   check('room item update rejects stream URLs', guestStreamUpdate.status === 400);
@@ -236,7 +366,19 @@ try {
   console.error('Test crashed:', err);
   console.error('Server log:', serverLog);
 } finally {
-  server.kill('SIGTERM');
+  const serverExited = () => server.exitCode !== null || server.signalCode !== null;
+  if (!serverExited()) {
+    let shutdownTimer;
+    const exited = new Promise((resolve) => server.once('exit', resolve));
+    server.kill('SIGTERM');
+    await Promise.race([exited, new Promise((resolve) => { shutdownTimer = setTimeout(resolve, 2000); })]);
+    if (shutdownTimer) clearTimeout(shutdownTimer);
+    if (!serverExited()) {
+      const forceExited = new Promise((resolve) => server.once('exit', resolve));
+      server.kill('SIGKILL');
+      await forceExited;
+    }
+  }
   fs.rmSync(dataDir, { recursive: true, force: true });
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);
