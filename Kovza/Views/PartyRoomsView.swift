@@ -738,6 +738,9 @@ struct PartyMediaSearchView: View {
                             ScrollView {
                                 LazyVStack(spacing: 9) {
                                     ForEach(episodes) { episode in
+                                        let airDate = episode.airDate.isEmpty ? nil : episode.airDate
+                                        let duration = episode.durationMinutes > 0 ? "\(episode.durationMinutes) دقيقة" : nil
+                                        let episodeDetails = [airDate, duration].compactMap { $0 }.joined(separator: " · ")
                                         Button {
                                             dismiss()
                                             onSelect(selectedSeries, episode)
@@ -748,10 +751,7 @@ struct PartyMediaSearchView: View {
                                                     .foregroundStyle(Color.kovzaAmber)
                                                 VStack(alignment: .leading, spacing: 3) {
                                                     Text(episode.title).kovzaFont(15).multilineTextAlignment(.leading)
-                                                    Text([episode.airDate.isEmpty ? nil : episode.airDate,
-                                                          episode.durationMinutes > 0 ? "\(episode.durationMinutes) دقيقة" : nil]
-                                                        .compactMap { $0 }.joined(separator: " · "))
-                                                        .kovzaFont(11).foregroundStyle(Color.kovzaSlate)
+                                                    Text(episodeDetails).kovzaFont(11).foregroundStyle(Color.kovzaSlate)
                                                 }
                                                 Spacer()
                                                 Image(systemName: "play.circle.fill").foregroundStyle(Color.kovzaAmber)
